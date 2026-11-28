@@ -3,9 +3,34 @@
 > **Idioma:** [English (README.md)](README.md) | Español
 > *(Las notas técnicas en `docs/` y el historial de commits se mantienen en español.)*
 
-> **Estado: Pre-release (`v0.9.2`)**
+> **Estado: Linux 6.18 LTS Mainline (`main`)** — Mesa Panfrost + DRM/KMS nativo (sin `libhybris`).
+> El árbol anterior basado en el kernel stock `5.4.233` (`v0.9.2`, `libhybris` + PanVK) se conserva intacto en la rama [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4).
 
-Distribución Linux nativa (Debian 13 Trixie arm64) para consolas portátiles con procesador **Unisoc T820 (`ums9620_2h10`)** de Anbernic (**RG Slide**, **RG406H** y **RG476H**), reemplazando Android por completo con aceleración 3D por hardware (Mesa PanVK Vulkan 1.3 nativo + GPU Mali-G57 vía `libhybris`), EmulationStation Desktop Edition (ES-DE), RetroArch, audio, Wi-Fi, Bluetooth, pantallas táctiles y controles físicos completos.
+Distribución Linux nativa (Debian 13 Trixie arm64) para consolas portátiles con procesador **Unisoc T820 (`ums9620_2h10`)** de Anbernic (**RG Slide**, **RG406H** y **RG476H**), reemplazando Android por completo con un **kernel Linux 6.18 LTS mainline**, aceleración 3D libre con **Mesa Panfrost** (Mali-G57 a 680 MHz, sin `libhybris`), cambio de refresco 60/120 Hz nativo por DRM/KMS, EmulationStation Desktop Edition (ES-DE), RetroArch, audio ALSA de baja latencia, control de ventilador PWM, Wi-Fi, pantalla táctil, IMU y controles físicos con sensores Hall.
+
+---
+
+## Linux 6.18 LTS Mainline (`mainline/`) — Rama principal actual
+
+Todo el desarrollo activo en `main` apunta a **Linux 6.18 LTS** (`mainline/`, ver [`mainline/README.md`](mainline/README.md) para los parches de kernel, scripts de compilación y registro completo de hitos):
+
+* **Sin `libhybris` ni servicios de espacio de usuario de Android:** Sin `libGLES_mali.so`, sin `libtlspad.so` y sin demonios `binder`/`linker64`. Todo corre directamente sobre Debian 13 + Mesa Panfrost + DRM/KMS + ALSA.
+* **Pantalla y GPU (Mali-G57 + UMS9620 DPU R6P0):**
+  - Driver libre **Mesa Panfrost** (OpenGL 3.1 / GLES 3.1 en `/dev/dri/renderD128`) con DVFS de la Mali-G57 escalado a **680 MHz** (configurable vía `panfrost.sprd_dvfs_index`).
+  - DRM/KMS nativo (`sprd-drm`, `/dev/dri/card1`) con cambio en caliente **60 / 120 Hz** (`rgslide-mainline-refresh`) aplicado al instante al salir del panel de control, más retroiluminación PWM (`64030000.pwm` + `pwm_bl`).
+  - **ES-DE** fluido a **120 FPS** y **RetroArch** nativo lanzando núcleos libretro directamente sobre Mesa Panfrost.
+* **Controles, táctil, vibración y movimiento:**
+  - Módulo [`rgslide_joypad.ko`](mainline/modules/rgslide_joypad/rgslide_joypad.c) que alimenta las líneas de las palancas Hall (`adc-power-ctl1/3`, `amux-en`) y expone el ABI completo de 21 botones + 6 ejes (`retrogame_joypad`), junto con pantalla táctil FT8201P (`edt-ft5x06`), sensor del deslizador / volumen / encendido (`gpio-keys`) y vibración (`sc27xx:vibrator`).
+  - Cargador del sensorhub CM4 en Python puro (`rgslide-mainline-imu`) sirviendo acelerómetro + giroscopio a 50 Hz por DSU/Cemuhook UDP (`127.0.0.1:26760`).
+* **Audio, ventilación, energía y reposo:**
+  - Audio por altavoces internos vía AGDSP + VBC v4 + códec UMP9620 (`rgslide-mainline-audio` + `rgslide-mainline-audiod` de baja latencia ~42 ms).
+  - Ventilador PWM activo-bajo (`pwm-sprd` con `regs_shift=14` + habilitación `GPIO_121`) con 8 niveles (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) desde el panel de control (`rgslide-ui`) y apagado inmediato al cerrar la consola (`rgslide-mainline-sleepd`).
+  - Medidor de batería (`sc27xx-fgu`), cargador (`aw32257`) y soporte `s2idle` + despertar por `/dev/rtc0`.
+* **Almacenamiento y conectividad:**
+  - UFS nativo (`ufs-sprd`, 128 GB), Wi-Fi SDIO Marlin3 2.4/5 GHz (`wlan0` vía `rgslide-mainline-wpa.service`) y red/consola USB Gadget ECM (`10.55.0.2`) + ACM (`/dev/ttyACM0`).
+  - **En progreso en 6.18:** Integración de Bluetooth `hci0` sobre `/dev/ttyBT0` (`sprdbt_tty` carga limpio; falta el servicio seguro de `rgslide-bt-init` / `rgslide-bt-proxy`). El VPU por hardware no tiene driver V4L2 upstream (libretro decodifica por software).
+
+> **Nota sobre Stage 1 (`5.4.233`):** Las secciones inferiores y los directorios raíz (`scripts/`, `patches/`, `rootfs/`) corresponden a la línea heredada **Stage 1 (`5.4.233` + `libhybris` + PanVK)**, que se conserva en el repositorio (y archivada en [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4)) para mantener reproducibles las imágenes de rescate `v0.9.x` en Slot B mientras se completa el empaquetado final de mainline.
 
 ---
 

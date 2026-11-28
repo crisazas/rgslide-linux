@@ -3,9 +3,34 @@
 > **Language:** English | [Español (README.es.md)](README.es.md)
 > *(Internal reverse-engineering notes in `docs/` and commit history are maintained in Spanish.)*
 
-> **Status: Pre-Release (`v0.9.2`)**
+> **Status: Linux 6.18 LTS Mainline (`main`)** — Native Mesa Panfrost + DRM/KMS (zero `libhybris`).
+> The previous stock-kernel `5.4.233` (`v0.9.2`, `libhybris` + PanVK) tree is preserved on the [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4) branch.
 
-Native Linux distribution (Debian 13 Trixie arm64) for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld gaming consoles (**RG Slide**, **RG406H**, and **RG476H**), replacing Android with hardware-accelerated 3D graphics (Mesa PanVK Vulkan 1.3 + Mali-G57 via `libhybris`), EmulationStation Desktop Edition (ES-DE) frontend, RetroArch, audio, Wi-Fi, Bluetooth, touchscreens, and physical controls.
+Native Linux distribution (Debian 13 Trixie arm64) for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld gaming consoles (**RG Slide**, **RG406H**, and **RG476H**), replacing Android with a **mainline Linux 6.18 LTS kernel**, open-source **Mesa Panfrost** GPU acceleration (Mali-G57 at 680 MHz, zero `libhybris`), native DRM/KMS 60/120 Hz display switching, EmulationStation Desktop Edition (ES-DE), RetroArch, low-latency ALSA audio, active-cooling fan control, Wi-Fi, touchscreen, IMU, and physical Hall-effect controls.
+
+---
+
+## Mainline Linux 6.18 LTS (`mainline/`) — Current Primary Stack
+
+All active development on `main` targets **Linux 6.18 LTS** (`mainline/`, see [`mainline/README.md`](mainline/README.md) for the full kernel patchset, build pipeline, and milestone log):
+
+* **Zero `libhybris` / Zero Android Userspace Services:** No `libGLES_mali.so`, no `libtlspad.so`, and no `linker64` binder daemons. Everything runs directly on Debian 13 userspace + Mesa Panfrost + DRM/KMS + ALSA.
+* **Display & GPU (Mali-G57 + UMS9620 DPU R6P0):**
+  - Open-source **Mesa Panfrost** (OpenGL 3.1 / GLES 3.1 on `/dev/dri/renderD128`) with Mali-G57 DVFS scaled to **680 MHz** (configurable via `panfrost.sprd_dvfs_index`).
+  - Native DRM/KMS (`sprd-drm`, `/dev/dri/card1`) with live **60 / 120 Hz** refresh switching (`rgslide-mainline-refresh`) applied immediately from the control panel, plus PWM backlight (`64030000.pwm` + `pwm_bl`).
+  - **ES-DE** running smoothly at **120 FPS** and native **RetroArch** launching libretro cores directly on Mesa Panfrost.
+* **Controls, Touch, Rumble & Motion:**
+  - Out-of-tree [`rgslide_joypad.ko`](mainline/modules/rgslide_joypad/rgslide_joypad.c) powering the Hall-effect analog stick rails (`adc-power-ctl1/3`, `amux-en`) and exposing the full 21-button + 6-axis gamepad ABI (`retrogame_joypad`), plus FT8201P touchscreen (`edt-ft5x06`), slider/volume/power keys (`gpio-keys`), and vibrator rumble (`sc27xx:vibrator`).
+  - Pure-Python CM4 sensorhub loader (`rgslide-mainline-imu`) serving 50 Hz accelerometer + gyroscope data over DSU/Cemuhook UDP (`127.0.0.1:26760`).
+* **Audio, Cooling, Power & Standby:**
+  - Internal stereo speaker audio via AGDSP + VBC v4 + UMP9620 codec (`rgslide-mainline-audio` + low-latency ~42 ms `rgslide-mainline-audiod`).
+  - Active-low hardware PWM fan (`pwm-sprd` with `regs_shift=14` + `GPIO_121` power enable) with 8 presets (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) in the on-screen control panel (`rgslide-ui`) and instant shutoff when closing the slider (`rgslide-mainline-sleepd`).
+  - Battery fuel gauge (`sc27xx-fgu`), charger (`aw32257`), and `s2idle` + `/dev/rtc0` wake support.
+* **Storage & Connectivity:**
+  - Native UFS (`ufs-sprd`, 128 GB), Marlin3 SDIO Wi-Fi 2.4/5 GHz (`wlan0` via `rgslide-mainline-wpa.service`), and USB Gadget ECM (`10.55.0.2`) + ACM (`/dev/ttyACM0`).
+  - **In progress on 6.18:** Bluetooth `hci0` bring-up on `/dev/ttyBT0` (`sprdbt_tty` loads cleanly; safe `rgslide-bt-init` / `rgslide-bt-proxy` integration without `rfkill` toggle is next). Hardware VPU decode has no upstream V4L2 driver yet (libretro decodes in software).
+
+> **Note on Stage 1 (`5.4.233`):** The root-level `scripts/`, `patches/`, `rootfs/`, and `v0.9.2` release documentation below describe the legacy **Stage 1 (`5.4.233` + `libhybris` + PanVK)** pipeline, which remains intact in the repository (and archived cleanly on [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4)) so existing `v0.9.x` Slot B rescue images remain reproducible while mainline packaging is finalized.
 
 ---
 
@@ -175,7 +200,8 @@ fastboot reboot
 
 ## Repository Layout
 
-- `rootfs/overlay/`: Debian system overlay (systemd units, modprobe rules, network config, audio daemons, hotkey scripts).
+- `mainline/`: **Primary Linux 6.18 LTS mainline kernel stack** (kernel patches, Kconfig fragments, out-of-tree `rgslide_joypad` module, initramfs, Slot A build/flash scripts, and native systemd services — see [`mainline/README.md`](mainline/README.md)).
+- `rootfs/overlay/`: Stage 1 (`5.4.233`) Debian system overlay (systemd units, modprobe rules, network config, audio daemons, hotkey scripts).
 - `tools/`: Custom utilities and vendored Android/BROM tools (pinned in [`MANIFEST.md`](MANIFEST.md)):
   - `flash-rgslide.sh`: Safe BROM/fastboot flashing script with `--dry-run`, slot checks, and confirmation.
   - `rgslide-ui`: On-screen SDL2 quick settings and tools menu (EN/ES).
