@@ -93,6 +93,10 @@ def enter_sleep(bl_path, reason):
     print(f"rgslide-mainline-sleepd: entering standby ({reason})", file=sys.stderr, flush=True)
     os.makedirs(RUN_DIR, exist_ok=True)
     write_text(SLEEP_FLAG, "1")
+    try:
+        os.kill(int(read_text(os.path.join(RUN_DIR, "fan.pid"))), signal.SIGUSR1)
+    except (OSError, ValueError):
+        pass
 
     cur = read_text(bl_path)
     if cur.isdigit() and int(cur) > 0:
@@ -135,6 +139,10 @@ def exit_sleep(bl_path, reason):
     try:
         os.unlink(SLEEP_FLAG)
     except OSError:
+        pass
+    try:
+        os.kill(int(read_text(os.path.join(RUN_DIR, "fan.pid"))), signal.SIGUSR1)
+    except (OSError, ValueError):
         pass
 
 

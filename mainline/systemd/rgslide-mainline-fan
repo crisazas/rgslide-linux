@@ -23,6 +23,8 @@ import time
 
 CONF = "/etc/rgslide-fan.conf"
 CONF_OLD = "/etc/default/rgslide-fan"
+PID_FILE = "/run/rgslide/fan.pid"
+SLEEP_FLAG = "/run/rgslide/sleeping"
 GPIO_CHIP = "/dev/gpiochip4"
 FAN_ENABLE_LINE = 121
 GPIO_V2_GET_LINE_IOCTL = 0xC250B407
@@ -41,11 +43,25 @@ ZONES = (
 )
 
 _running = True
+_wake_now = False
 
 
 def _stop(_sig, _frame):
     global _running
     _running = False
+
+
+def _wake(_sig, _frame):
+    global _wake_now
+    _wake_now = True
+
+
+def notify_daemon():
+    try:
+        pid = int(open(PID_FILE).read().strip())
+        os.kill(pid, signal.SIGUSR1)
+    except (OSError, ValueError):
+        pass
 
 
 def find_pwm1():
@@ -224,32 +240,51 @@ def parse_mode_val(arg):
 
 
 def run_daemon():
+    global _wake_now
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGUSR1, _wake)
+    os.makedirs(os.path.dirname(PID_FILE), exist_ok=True)
+    try:
+        with open(PID_FILE, "w") as f:
+            f.write(f"{os.getpid()}\n")
+    except OSError:
+        pass
     pwm_path = find_pwm1()
     gpio = FanEnableGpio()
     cur_pwm = 0
     try:
         while _running:
-            mode = load_conf()
-            tmax = read_max_temp()
-            auto_pwm = curve_pwm(tmax, cur_pwm)
-            if mode == "auto":
-                target = auto_pwm
+            _wake_now = False
+            if os.path.exists(SLEEP_FLAG):
+                cur_pwm = write_pwm(pwm_path, 0)
+                gpio.set(False)
             else:
-                try:
-                    target = parse_mode_val(mode)
-                except ValueError:
+                mode = load_conf()
+                tmax = read_max_temp()
+                auto_pwm = curve_pwm(tmax, cur_pwm)
+                if mode == "auto":
                     target = auto_pwm
-                if tmax is None or tmax >= SAFE:
-                    target = max(target, auto_pwm)
-            cur_pwm = write_pwm(pwm_path, target)
-            gpio.set(cur_pwm > 0)
-            time.sleep(PERIOD)
+                else:
+                    try:
+                        target = parse_mode_val(mode)
+                    except ValueError:
+                        target = auto_pwm
+                    if tmax is None or tmax >= SAFE:
+                        target = max(target, auto_pwm)
+                cur_pwm = write_pwm(pwm_path, target)
+                gpio.set(cur_pwm > 0)
+            deadline = time.monotonic() + PERIOD
+            while _running and not _wake_now and time.monotonic() < deadline:
+                time.sleep(0.2)
     finally:
         write_pwm(pwm_path, 0)
         gpio.set(False)
         gpio.close()
+        try:
+            os.unlink(PID_FILE)
+        except OSError:
+            pass
 
 
 def main():
@@ -284,6 +319,7 @@ def main():
                 print("usage: rgslide-fan mode auto|off|max|0..255", file=sys.stderr)
                 sys.exit(1)
         save_mode(m)
+        notify_daemon()
         print(m)
         return
 
