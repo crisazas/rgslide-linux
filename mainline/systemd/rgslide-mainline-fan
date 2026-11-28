@@ -24,6 +24,7 @@ import time
 CONF = "/etc/rgslide-fan.conf"
 CONF_OLD = "/etc/default/rgslide-fan"
 PID_FILE = "/run/rgslide/fan.pid"
+PWM_FILE = "/run/rgslide/fan.pwm"
 SLEEP_FLAG = "/run/rgslide/sleeping"
 GPIO_CHIP = "/dev/gpiochip4"
 FAN_ENABLE_LINE = 121
@@ -209,13 +210,26 @@ class FanEnableGpio:
 
 
 def write_pwm(pwm_path, val):
+    """Apply logical fan speed (0=off, 1..255=min..max).
+
+    The RG Slide fan PWM pin is active-low (stock pwm-fan.ko writes 255 - val
+    with inverse polarity: duty 0 = full speed, duty 100% = slowest). When
+    val == 0, GPIO_121 cuts motor power cleanly.
+    """
     val = max(0, min(255, int(val)))
+    hw_val = 0 if val == 0 else (255 - val)
     if pwm_path:
         try:
             with open(pwm_path, "w") as f:
-                f.write(f"{val}\n")
+                f.write(f"{hw_val}\n")
         except OSError:
             pass
+    try:
+        os.makedirs(os.path.dirname(PWM_FILE), exist_ok=True)
+        with open(PWM_FILE, "w") as f:
+            f.write(f"{val}\n")
+    except OSError:
+        pass
     return val
 
 
@@ -299,13 +313,19 @@ def main():
     if cmd == "status":
         mode = load_conf()
         tmax = read_max_temp()
-        pwm_path = find_pwm1()
         pwm = "?"
-        if pwm_path:
+        if os.path.exists(PWM_FILE):
             try:
-                pwm = open(pwm_path).read().strip()
+                pwm = open(PWM_FILE).read().strip()
             except OSError:
                 pass
+        else:
+            pwm_path = find_pwm1()
+            if pwm_path:
+                try:
+                    pwm = open(pwm_path).read().strip()
+                except OSError:
+                    pass
         tstr = f"{tmax:.1f}" if tmax is not None else "?"
         print(f"modo={mode} pwm1={pwm} tmax={tstr}C")
         return

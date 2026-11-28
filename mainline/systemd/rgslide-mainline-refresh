@@ -16,6 +16,7 @@ import fcntl
 import os
 import struct
 import sys
+import time
 
 DISPCONF = "/etc/default/rgslide-display"
 DRM_DEV = "/dev/dri/card1"
@@ -92,6 +93,11 @@ def set_refresh(target_hz):
     drm = ctypes.CDLL("libdrm.so.2")
     drm.drmModeGetResources.restype = ctypes.POINTER(Res)
     drm.drmModeGetConnector.restype = ctypes.POINTER(Conn)
+
+    for _ in range(30):
+        if os.path.exists(DRM_DEV):
+            break
+        time.sleep(0.1)
 
     fd = os.open(DRM_DEV, os.O_RDWR)
     try:
