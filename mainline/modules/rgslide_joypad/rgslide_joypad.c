@@ -12,6 +12,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/gpio.h>
 #include <linux/gpio/consumer.h>
 #include <linux/input.h>
 #include <linux/module.h>
@@ -36,6 +37,10 @@ struct rgslide_mcu {
 	u8 tx_buf[RGSLIDE_MCU_BUF_LEN];
 	u8 rx_buf[RGSLIDE_MCU_BUF_LEN];
 };
+
+static bool debug_frames;
+module_param(debug_frames, bool, 0644);
+MODULE_PARM_DESC(debug_frames, "Log MCU SPI frame bytes 32..47 whenever they change");
 
 static struct rgslide_mcu *g_mcu;
 static DEFINE_MUTEX(g_mcu_lock);
@@ -79,6 +84,15 @@ static int rgslide_mcu_read_axes(u16 out[6])
 	if (sum != rx_sum) {
 		ret = -EBADMSG;
 		goto out_unlock;
+	}
+
+	if (debug_frames) {
+		static u8 prev[16];
+
+		if (memcmp(prev, &g_mcu->rx_buf[32], 16)) {
+			memcpy(prev, &g_mcu->rx_buf[32], 16);
+			pr_info("rgslide_joypad: frame %*ph\n", 16, prev);
+		}
 	}
 
 	/* Order matching stock joypad_spi_data_parse (each raw 12-bit << 3) */
@@ -227,6 +241,10 @@ static void rgslide_joypad_poll(struct input_dev *input)
 
 	input_report_abs(input, ABS_HAT0X, hat_x);
 	input_report_abs(input, ABS_HAT0Y, hat_y);
+	input_report_key(input, BTN_DPAD_LEFT, hat_x < 0);
+	input_report_key(input, BTN_DPAD_RIGHT, hat_x > 0);
+	input_report_key(input, BTN_DPAD_UP, hat_y < 0);
+	input_report_key(input, BTN_DPAD_DOWN, hat_y > 0);
 
 	if (rgslide_mcu_read_axes(axes) == 0) {
 		if (!jp->calibrated) {
@@ -274,10 +292,37 @@ static int rgslide_joypad_probe(struct platform_device *pdev)
 
 	jp->vdd = devm_regulator_get_optional(dev, "vdd");
 	if (!IS_ERR(jp->vdd)) {
+		u32 vdd_uv = 3300000;
+
+		of_property_read_u32(dev->of_node, "vdd-voltage", &vdd_uv);
+		regulator_set_voltage(jp->vdd, vdd_uv, vdd_uv);
 		ret = regulator_enable(jp->vdd);
 		if (ret)
 			dev_warn(dev, "vdd enable failed: %d\n", ret);
 	}
+
+	/* Power on Hall-effect analog stick rails (stock DT names them without
+	 * -gpios suffix and marks ACTIVE_LOW, while stock singleadcjoy.ko drives
+	 * raw HIGH via gpiod_direction_output_raw). */
+	{
+		static const char *const pwr_props[] = {
+			"adc-power-ctl1", "adc-power-ctl3", "amux-en-gpios"
+		};
+
+		for (i = 0; i < ARRAY_SIZE(pwr_props); i++) {
+			int gpio = of_get_named_gpio(dev->of_node, pwr_props[i], 0);
+
+			if (gpio >= 0 &&
+			    devm_gpio_request_one(dev, gpio, GPIOF_OUT_INIT_HIGH, pwr_props[i]) == 0) {
+				struct gpio_desc *d = gpio_to_desc(gpio);
+
+				if (d)
+					gpiod_direction_output_raw(d, 1);
+			}
+		}
+	}
+
+	msleep(50);
 
 	jp->input = devm_input_allocate_device(dev);
 	if (!jp->input)
@@ -324,6 +369,16 @@ static int rgslide_joypad_probe(struct platform_device *pdev)
 		else
 			input_set_capability(jp->input, EV_KEY, code);
 	}
+
+	/* Match stock singleadcjoy.ko 21-button capability mask so existing
+	 * SDL-GameControllerDB (ES-DE) and RetroArch RG_Slide.cfg work unchanged. */
+	input_set_capability(jp->input, EV_KEY, BTN_C);
+	input_set_capability(jp->input, EV_KEY, BTN_Z);
+	input_set_capability(jp->input, EV_KEY, BTN_MODE);
+	input_set_capability(jp->input, EV_KEY, BTN_DPAD_UP);
+	input_set_capability(jp->input, EV_KEY, BTN_DPAD_DOWN);
+	input_set_capability(jp->input, EV_KEY, BTN_DPAD_LEFT);
+	input_set_capability(jp->input, EV_KEY, BTN_DPAD_RIGHT);
 
 	for (i = 0; i < 4; i++)
 		input_set_abs_params(jp->input, axis_codes[i], -16384, 16383, 64, 512);
