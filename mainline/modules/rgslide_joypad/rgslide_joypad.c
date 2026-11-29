@@ -261,19 +261,10 @@ static int rgslide_joypad_ff_play(struct input_dev *input, void *data,
 	return 0;
 }
 
-static void rgslide_joypad_ff_close(struct input_dev *input)
-{
-	struct rgslide_joypad *jp = input_get_drvdata(input);
-
-	cancel_work_sync(&jp->vibra_work);
-	if (jp->vibra_on)
-		rgslide_vibra_set(jp, false);
-}
-
 static void rgslide_joypad_init_rumble(struct rgslide_joypad *jp)
 {
-	struct device_node *vnp, *pnp;
-	struct platform_device *ppdev;
+	struct device_node *vnp;
+	struct platform_device *vpdev;
 	struct regmap *rm = NULL;
 	u32 base = 0;
 
@@ -290,18 +281,15 @@ static void rgslide_joypad_init_rumble(struct rgslide_joypad *jp)
 		return;
 	}
 
-	pnp = of_get_parent(vnp);
+	/* vibrator@2390 is a platform_device whose parent is the SPI PMIC (spi4.0) */
+	vpdev = of_find_device_by_node(vnp);
 	of_node_put(vnp);
-	if (!pnp)
+	if (!vpdev)
 		return;
 
-	ppdev = of_find_device_by_node(pnp);
-	of_node_put(pnp);
-	if (!ppdev)
-		return;
-
-	rm = dev_get_regmap(&ppdev->dev, NULL);
-	put_device(&ppdev->dev);
+	if (vpdev->dev.parent)
+		rm = dev_get_regmap(vpdev->dev.parent, NULL);
+	put_device(&vpdev->dev);
 	if (!rm)
 		return;
 
@@ -309,7 +297,6 @@ static void rgslide_joypad_init_rumble(struct rgslide_joypad *jp)
 	jp->vibra_base = base;
 	input_set_capability(jp->input, EV_FF, FF_RUMBLE);
 	if (input_ff_create_memless(jp->input, NULL, rgslide_joypad_ff_play) == 0) {
-		jp->input->close = rgslide_joypad_ff_close;
 		dev_info(jp->dev, "bridged native FF_RUMBLE to PMIC vibrator (reg 0x%x)\n", base);
 	} else {
 		jp->vibra_regmap = NULL;
@@ -520,6 +507,8 @@ static void rgslide_joypad_remove(struct platform_device *pdev)
 		if (jp->vibra_on)
 			rgslide_vibra_set(jp, false);
 	}
+	if (jp && !IS_ERR_OR_NULL(jp->vdd))
+		regulator_disable(jp->vdd);
 }
 
 static const struct of_device_id rgslide_joypad_of_match[] = {

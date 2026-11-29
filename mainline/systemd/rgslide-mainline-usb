@@ -25,11 +25,17 @@ for d in /sys/class/power_supply/aw32257* /sys/class/power_supply/bq2415*; do
 done
 
 CHG_MODE=""
-[ -n "$CHG_DIR" ] && [ -e "$CHG_DIR/device/mode" ] && CHG_MODE="$CHG_DIR/device/mode"
+if [ -n "$CHG_DIR" ]; then
+    if [ -e "$CHG_DIR/mode" ]; then
+        CHG_MODE="$CHG_DIR/mode"
+    elif [ -e "$CHG_DIR/device/mode" ]; then
+        CHG_MODE="$CHG_DIR/device/mode"
+    fi
+fi
 
 cur_role() {
     if [ -n "$ROLE_FILE" ] && [ -r "$ROLE_FILE" ]; then
-        tr -d ' \n\r' < "$ROLE_FILE"
+        printf '%s\n' "$(tr -d ' \n\r' < "$ROLE_FILE")"
     else
         echo "device"
     fi
@@ -44,7 +50,11 @@ set_boost() {
             echo boost > "$CHG_MODE" 2>/dev/null || true
         fi
     else
-        echo auto > "$CHG_MODE" 2>/dev/null || echo host > "$CHG_MODE" 2>/dev/null || true
+        bs="$(cat "$CHG_DIR/boost_status" 2>/dev/null || echo "0")"
+        cm="$(cat "$CHG_MODE" 2>/dev/null || echo "")"
+        if [ "$bs" = "1" ] || [ "$cm" = "boost" ]; then
+            echo dedicated > "$CHG_MODE" 2>/dev/null || echo host > "$CHG_MODE" 2>/dev/null || true
+        fi
     fi
 }
 
