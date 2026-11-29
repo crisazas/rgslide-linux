@@ -46,6 +46,7 @@ install_into_dir() {
         rgslide-mainline-imu \
         rgslide-mainline-refresh \
         rgslide-mainline-sleepd \
+        rgslide-mainline-usb \
         rgslide-mainline-volume; do
         install -m 0755 "$HERE/$f" "$SBIN/$f"
     done
@@ -114,6 +115,7 @@ EOF
     # Console UI overlay (rgslide-ctl, ctl.py, PortMaster, menus, settings launchers, translations, autoconfig)
     if [ -d "$OVERLAY_DIR" ]; then
         cp -a "$OVERLAY_DIR/." "$ROOT/"
+        chmod 0755 "$ROOT/etc/bluetooth" 2>/dev/null || true
         chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
             "$BIN/rgslide-mainline-port-launch" "$BIN/rgslide-mainline-westonwrap.sh" \
             "$SBIN/rgslide-resize" \

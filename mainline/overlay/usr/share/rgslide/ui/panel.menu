@@ -6,6 +6,7 @@ slider|Volumen|0|100|5|rgslide-ctl volume get|rgslide-ctl volume set %d
 choice|Pantalla (al reiniciar ES)|rgslide-ctl display get|rgslide-ctl display set %s|60,120,auto
 choice|Ventilador|rgslide-ctl fan get|rgslide-ctl fan mode %s|auto,off,silent,low,medium,high,turbo,max
 choice|Bluetooth|rgslide-ctl bt get|rgslide-ctl bt power %s|off,on
+choice|Puerto USB-C|rgslide-ctl usb get|rgslide-ctl usb set %s|device,host
 list|Wifi: buscar redes y conectar|rgslide-ctl wifi list|rgslide-ctl wifi connect %s %p
 list|Wifi: olvidar una red guardada|rgslide-ctl wifi saved|rgslide-ctl wifi forget %s
 list|Bluetooth: buscar y emparejar|rgslide-ctl bt scan 10|rgslide-ctl bt pair %s

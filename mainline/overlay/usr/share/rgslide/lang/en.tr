@@ -92,6 +92,8 @@ on=on
 off=off
 auto=auto
 max=max
+device=PC / gadget
+host=OTG host
 # --- menus (.menu): titles and labels ---
 Ajustes de la Slide=Slide settings
 Pantalla, sonido y ventilador=Display, sound and fan
@@ -150,3 +152,4 @@ Wifi: buscar redes y conectar=Wi-Fi: scan and connect
 Ajustes RG Slide=RG Slide Settings
 Cerrar juego y volver a EmulationStation=Close game and return to EmulationStation
 Cerrando juego...=Closing game...
+Puerto USB-C=USB-C port

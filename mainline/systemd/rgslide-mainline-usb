@@ -1,0 +1,78 @@
+#!/bin/sh
+# rgslide-mainline-usb: Switch the RG Slide USB-C port (DWC3 @ 25100000 + AW32257)
+# between:
+#   device  - USB peripheral gadget (RNDIS/NCM SSH 10.55.0.2, default at boot)
+#   host    - USB OTG Host (xHCI for wired USB gamepads, hubs, keyboards, drives)
+#
+# Usage:
+#   rgslide-mainline-usb [get|status|device|host|boot]
+set -u
+
+ROLE_FILE=""
+for f in /sys/class/usb_role/*/role; do
+    if [ -e "$f" ]; then
+        ROLE_FILE="$f"
+        break
+    fi
+done
+
+CHG_DIR=""
+for d in /sys/class/power_supply/aw32257* /sys/class/power_supply/bq2415*; do
+    if [ -d "$d" ]; then
+        CHG_DIR="$d"
+        break
+    fi
+done
+
+CHG_MODE=""
+[ -n "$CHG_DIR" ] && [ -e "$CHG_DIR/device/mode" ] && CHG_MODE="$CHG_DIR/device/mode"
+
+cur_role() {
+    if [ -n "$ROLE_FILE" ] && [ -r "$ROLE_FILE" ]; then
+        tr -d ' \n\r' < "$ROLE_FILE"
+    else
+        echo "device"
+    fi
+}
+
+set_boost() {
+    [ -n "$CHG_MODE" ] || return 0
+    if [ "$1" = "on" ]; then
+        # Only enable 5V OTG boost when no external charger/powered hub is already driving VBUS
+        st="$(cat "$CHG_DIR/status" 2>/dev/null || echo "")"
+        if [ "$st" != "Charging" ] && [ "$st" != "Full" ]; then
+            echo boost > "$CHG_MODE" 2>/dev/null || true
+        fi
+    else
+        echo auto > "$CHG_MODE" 2>/dev/null || echo host > "$CHG_MODE" 2>/dev/null || true
+    fi
+}
+
+cmd="${1:-get}"
+case "$cmd" in
+    get)
+        cur_role
+        ;;
+    status)
+        r="$(cur_role)"
+        m="$(cat "$CHG_MODE" 2>/dev/null || echo "n/a")"
+        echo "role=$r charger_mode=$m"
+        ;;
+    host)
+        [ "$(id -u)" -eq 0 ] || exec sudo -n "$0" "$@"
+        [ -n "$ROLE_FILE" ] || { echo "rgslide-mainline-usb: no usb_role switch found" >&2; exit 1; }
+        echo host > "$ROLE_FILE"
+        set_boost on
+        cur_role
+        ;;
+    device|boot)
+        [ "$(id -u)" -eq 0 ] || exec sudo -n "$0" "$@"
+        set_boost off
+        [ -n "$ROLE_FILE" ] && echo device > "$ROLE_FILE" 2>/dev/null || true
+        [ "$cmd" = "device" ] && cur_role || true
+        ;;
+    *)
+        echo "Usage: $0 [get|status|device|host|boot]" >&2
+        exit 2
+        ;;
+esac

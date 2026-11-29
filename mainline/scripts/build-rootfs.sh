@@ -279,6 +279,13 @@ sudo chmod 0755 "$HDIR/ROMs/ports/PortMaster.sh"
 sudo install -d -o 1000 -g 1000 "$STAGE/opt/tools"
 if [ -f "$PORTMASTER_ZIP" ]; then
     sudo unzip -q -o "$PORTMASTER_ZIP" -d "$STAGE/opt/tools"
+    sudo cp -f "$STAGE/usr/share/rgslide/ports/gamecontrollerdb.txt" \
+        "$STAGE/opt/tools/PortMaster/gamecontrollerdb.txt"
+    sudo install -d "$STAGE/opt/tools/PortMaster/mod_Debian GNU"
+    sudo cp -f "$STAGE/usr/share/rgslide/ports/mod_Debian GNU/Linux.txt" \
+        "$STAGE/opt/tools/PortMaster/mod_Debian GNU/Linux.txt"
+    sudo cp -f "$STAGE/usr/share/rgslide/ports/mod_Debian.txt" \
+        "$STAGE/opt/tools/PortMaster/mod_Debian.txt"
     sudo chmod +x "$STAGE/opt/tools/PortMaster/pugwash" \
         "$STAGE/opt/tools/PortMaster/PortMaster.sh" \
         "$STAGE/opt/tools/PortMaster/gptokeyb"* \

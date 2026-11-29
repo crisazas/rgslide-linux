@@ -92,6 +92,8 @@ on=encendido
 off=apagado
 auto=auto
 max=máximo
+device=PC / gadget
+host=Host OTG
 # --- menús (.menu): títulos y etiquetas ---
 Ajustes de la Slide=Ajustes de la Slide
 Pantalla, sonido y ventilador=Pantalla, sonido y ventilador
@@ -284,3 +286,4 @@ ES-DE cerrado (B = volver a ES-DE)=ES-DE cerrado (B = volver a ES-DE)
 Pantalla (al volver a ES-DE)=Pantalla (al volver a ES-DE)
 Wifi: buscar redes y conectar=Wifi: buscar redes y conectar
 Ajustes RG Slide=Ajustes RG Slide
+Puerto USB-C=Puerto USB-C

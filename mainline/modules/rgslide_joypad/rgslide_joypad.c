@@ -19,13 +19,18 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
+#include <linux/workqueue.h>
 
 #define RGSLIDE_MCU_BUF_LEN	64
 #define RGSLIDE_MAX_BTNS	32
+#define SC2730_LDO_VIBR_PD	BIT(13)
+#define SC2730_SLP_LDOVIBR_PD	BIT(14)
 
 struct rgslide_mcu {
 	struct spi_device *spi;
@@ -205,7 +210,111 @@ struct rgslide_joypad {
 	u16 center[4];
 	u16 trig_rest[2];
 	bool calibrated;
+
+	/* Native FF_RUMBLE bridged to UMP9620/SC2730 PMIC vibrator */
+	struct regmap *vibra_regmap;
+	u32 vibra_base;
+	struct work_struct vibra_work;
+	u32 vibra_strength;
+	bool vibra_on;
 };
+
+static void rgslide_vibra_set(struct rgslide_joypad *jp, bool on)
+{
+	if (!jp->vibra_regmap)
+		return;
+
+	if (on) {
+		regmap_update_bits(jp->vibra_regmap, jp->vibra_base,
+				   SC2730_LDO_VIBR_PD, 0);
+		regmap_update_bits(jp->vibra_regmap, jp->vibra_base,
+				   SC2730_SLP_LDOVIBR_PD, 0);
+		jp->vibra_on = true;
+	} else {
+		regmap_update_bits(jp->vibra_regmap, jp->vibra_base,
+				   SC2730_LDO_VIBR_PD, SC2730_LDO_VIBR_PD);
+		regmap_update_bits(jp->vibra_regmap, jp->vibra_base,
+				   SC2730_SLP_LDOVIBR_PD, SC2730_SLP_LDOVIBR_PD);
+		jp->vibra_on = false;
+	}
+}
+
+static void rgslide_vibra_work_fn(struct work_struct *work)
+{
+	struct rgslide_joypad *jp = container_of(work, struct rgslide_joypad,
+						 vibra_work);
+
+	if (jp->vibra_strength && !jp->vibra_on)
+		rgslide_vibra_set(jp, true);
+	else if (!jp->vibra_strength && jp->vibra_on)
+		rgslide_vibra_set(jp, false);
+}
+
+static int rgslide_joypad_ff_play(struct input_dev *input, void *data,
+				  struct ff_effect *effect)
+{
+	struct rgslide_joypad *jp = input_get_drvdata(input);
+
+	jp->vibra_strength = max_t(u32, effect->u.rumble.strong_magnitude,
+				   effect->u.rumble.weak_magnitude);
+	schedule_work(&jp->vibra_work);
+	return 0;
+}
+
+static void rgslide_joypad_ff_close(struct input_dev *input)
+{
+	struct rgslide_joypad *jp = input_get_drvdata(input);
+
+	cancel_work_sync(&jp->vibra_work);
+	if (jp->vibra_on)
+		rgslide_vibra_set(jp, false);
+}
+
+static void rgslide_joypad_init_rumble(struct rgslide_joypad *jp)
+{
+	struct device_node *vnp, *pnp;
+	struct platform_device *ppdev;
+	struct regmap *rm = NULL;
+	u32 base = 0;
+
+	INIT_WORK(&jp->vibra_work, rgslide_vibra_work_fn);
+
+	vnp = of_find_compatible_node(NULL, NULL, "sprd,ump9620-vibrator");
+	if (!vnp)
+		vnp = of_find_compatible_node(NULL, NULL, "sprd,sc2730-vibrator");
+	if (!vnp)
+		return;
+
+	if (of_property_read_u32(vnp, "reg", &base)) {
+		of_node_put(vnp);
+		return;
+	}
+
+	pnp = of_get_parent(vnp);
+	of_node_put(vnp);
+	if (!pnp)
+		return;
+
+	ppdev = of_find_device_by_node(pnp);
+	of_node_put(pnp);
+	if (!ppdev)
+		return;
+
+	rm = dev_get_regmap(&ppdev->dev, NULL);
+	put_device(&ppdev->dev);
+	if (!rm)
+		return;
+
+	jp->vibra_regmap = rm;
+	jp->vibra_base = base;
+	input_set_capability(jp->input, EV_FF, FF_RUMBLE);
+	if (input_ff_create_memless(jp->input, NULL, rgslide_joypad_ff_play) == 0) {
+		jp->input->close = rgslide_joypad_ff_close;
+		dev_info(jp->dev, "bridged native FF_RUMBLE to PMIC vibrator (reg 0x%x)\n", base);
+	} else {
+		jp->vibra_regmap = NULL;
+	}
+}
 
 static const u32 axis_codes[6] = {
 	ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ
@@ -390,13 +499,27 @@ static int rgslide_joypad_probe(struct platform_device *pdev)
 		return ret;
 	input_set_poll_interval(jp->input, poll_ms);
 
+	rgslide_joypad_init_rumble(jp);
+	platform_set_drvdata(pdev, jp);
+
 	ret = input_register_device(jp->input);
 	if (ret)
 		return ret;
 
-	dev_info(dev, "registered %s (%d GPIO buttons + SPI MCU sticks)\n",
-		 name, jp->num_btns);
+	dev_info(dev, "registered %s (%d GPIO buttons + SPI MCU sticks%s)\n",
+		 name, jp->num_btns, jp->vibra_regmap ? " + FF_RUMBLE" : "");
 	return 0;
+}
+
+static void rgslide_joypad_remove(struct platform_device *pdev)
+{
+	struct rgslide_joypad *jp = platform_get_drvdata(pdev);
+
+	if (jp && jp->vibra_regmap) {
+		cancel_work_sync(&jp->vibra_work);
+		if (jp->vibra_on)
+			rgslide_vibra_set(jp, false);
+	}
 }
 
 static const struct of_device_id rgslide_joypad_of_match[] = {
@@ -411,6 +534,7 @@ static struct platform_driver rgslide_joypad_driver = {
 		.of_match_table = rgslide_joypad_of_match,
 	},
 	.probe = rgslide_joypad_probe,
+	.remove = rgslide_joypad_remove,
 };
 
 static int __init rgslide_joypad_init(void)

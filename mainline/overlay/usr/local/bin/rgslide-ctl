@@ -474,6 +474,20 @@ cmd_lang() {
 	esac
 }
 
+# ---------- usb-c otg ----------
+cmd_usb() {
+	have rgslide-mainline-usb || { say "no disponible"; return 1; }
+	case "${1:-get}" in
+	get|status) rgslide-mainline-usb "${1:-get}";;
+	set)
+		case "$2" in
+		device|host) run sudo -n rgslide-mainline-usb "$2";;
+		*) die "usb set device|host";;
+		esac;;
+	*) die "usb [get|status|set device|host]";;
+	esac
+}
+
 # ---------- rescate / matar juego ----------
 cmd_kill_game() {
 	say "Cerrando juego..."
@@ -501,6 +515,7 @@ fan) cmd_fan "$@";;
 display) cmd_display "$@";;
 net) cmd_net;;
 lang) cmd_lang "$@";;
+usb) cmd_usb "$@";;
 time) cmd_time "$@";;
 kill-game) cmd_kill_game;;
 reboot) cmd_power reboot;;
