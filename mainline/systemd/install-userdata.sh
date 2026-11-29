@@ -123,7 +123,7 @@ case "${1:-}" in
         STAGE="$(mktemp -d)"
         trap 'rm -rf "$STAGE"' EXIT
         install_into_dir "$STAGE"
-        tar -C "$STAGE" -cf - . | ssh "$TARGET" 'sudo tar -C / -xf - && sudo systemctl daemon-reload'
+        tar -C "$STAGE" --owner=0 --group=0 -cf - . | ssh "$TARGET" 'sudo tar --no-overwrite-dir -C / -xf - && sudo systemctl daemon-reload'
         echo "[install-userdata] deployed to $TARGET and reloaded systemd"
         ;;
     *)
