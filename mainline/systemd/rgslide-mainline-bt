@@ -64,6 +64,9 @@ timeout -k 5 30 /usr/local/sbin/rgslide-bt-init \
         j=$((j + 1))
     done
     [ -e /sys/class/bluetooth/hci0 ] || exit 0
+    for hr in /sys/class/bluetooth/hci0/rfkill*/state; do
+        [ -w "$hr" ] && echo 1 > "$hr" 2>/dev/null || true
+    done
     timeout 15 btmgmt --index 0 power on >/dev/null 2>&1 || true
     systemctl start --no-block bluetooth.service >/dev/null 2>&1 || true
     k=0

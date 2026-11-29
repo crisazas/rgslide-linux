@@ -92,10 +92,13 @@ EOF
     # USB gadget network & Wi-Fi DHCP
     install -m 0644 "$HERE/20-usb0.network" "$NET/20-usb0.network"
 
-    # Console UI overlay (rgslide-ctl, menus, settings launchers, translations, autoconfig)
+    # Console UI overlay (rgslide-ctl, ctl.py, PortMaster, menus, settings launchers, translations, autoconfig)
     if [ -d "$OVERLAY_DIR" ]; then
         cp -a "$OVERLAY_DIR/." "$ROOT/"
-        chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" "$SBIN/rgslide-resize" 2>/dev/null || true
+        chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
+            "$BIN/rgslide-mainline-port-launch" "$SBIN/rgslide-resize" \
+            "$ROOT/usr/local/lib/rgslide/ctl.py" \
+            "$ROOT/usr/share/rgslide/ports/PortMaster.sh" 2>/dev/null || true
         ln -sf /usr/local/bin/rgslide-esde-retroarch "$BIN/retroarch"
     fi
 

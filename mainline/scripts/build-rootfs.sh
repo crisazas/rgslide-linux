@@ -41,9 +41,10 @@ MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved openssh-server \
   iproute2 iputils-ping ca-certificates locales sudo vim-tiny htop curl unzip \
   e2fsprogs python3 libegl1 libgles2 libgl1-mesa-dri libgbm1 libdrm2 \
   mesa-utils kmscube libsdl2-2.0-0 libsdl2-mixer-2.0-0 libsdl2-image-2.0-0 \
-  libsdl2-ttf-2.0-0 fonts-noto-core fonts-dejavu-core libinih1 \
-  libavcodec61 libavfilter10 libavformat61 libavutil59 libfreetype6 \
-  libharfbuzz0b libicu76 retroarch squashfuse fuse3"
+  libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl2-gfx-1.0-0 libopenal1 \
+  libvorbisfile3 libmodplug1 libopusfile0 libtheora0 fonts-noto-core \
+  fonts-dejavu-core libinih1 libavcodec61 libavfilter10 libavformat61 \
+  libavutil59 libfreetype6 libharfbuzz0b libicu76 retroarch squashfuse fuse3"
 
 # Check required local artifacts
 for req in "$MOD_SRC/panfrost.ko" "$MOD_SRC/sprd-drm.ko" "$MOD_SRC/rgslide_joypad.ko" \
@@ -259,6 +260,16 @@ sudo tee "$HDIR/ES-DE/settings/es_settings.xml" >/dev/null <<'XML'
 XML
 sudo cp -a "$STAGE/usr/share/rgslide/settings/"*.sh "$HDIR/ROMs/settings/"
 sudo chmod 0755 "$HDIR/ROMs/settings/"*.sh
+sudo cp -a "$STAGE/usr/share/rgslide/ports/PortMaster.sh" "$HDIR/ROMs/ports/PortMaster.sh"
+sudo chmod 0755 "$HDIR/ROMs/ports/PortMaster.sh"
+sudo install -d -o 1000 -g 1000 "$STAGE/opt/tools"
+if [ -d "$ROOT_DIR/out/roms-libres" ]; then
+    sudo cp -a "$ROOT_DIR/out/roms-libres/." "$HDIR/ROMs/"
+fi
+if [ -d "$STAGE/usr/share/rgslide/gamelists" ]; then
+    sudo install -d "$HDIR/ES-DE/gamelists"
+    sudo cp -a "$STAGE/usr/share/rgslide/gamelists/." "$HDIR/ES-DE/gamelists/"
+fi
 sudo cp -a "$STAGE/usr/share/rgslide/ports/rgslide-gamecontrollerdb.txt" \
     "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
 sudo chmod 0644 "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
@@ -306,7 +317,7 @@ sudo tee "$HDIR/ES-DE/custom_systems/es_systems.xml" >/dev/null <<'XML'
         <fullname>Ports</fullname>
         <path>%ROMPATH%/ports</path>
         <extension>.sh .SH</extension>
-        <command>/bin/sh %ROM%</command>
+        <command>/usr/local/bin/rgslide-mainline-port-launch %ROM%</command>
         <platform>pc</platform>
         <theme>ports</theme>
     </system>

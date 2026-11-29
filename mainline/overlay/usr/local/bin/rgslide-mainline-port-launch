@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Native Mesa Panfrost port launcher for ES-DE (.sh ports & PortMaster) on
+# Anbernic RG Slide running mainline Linux 6.18 LTS (zero libhybris).
+set -u
+
+export HOME=/home/console
+export USER=console
+export LOGNAME=console
+export LC_NUMERIC=C
+export SDL_VIDEODRIVER=kmsdrm
+export SDL_KMSDRM_DEVICE_INDEX=1
+export SDL_AUDIODRIVER=alsa
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+export SDL_GAMECONTROLLERCONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b4,back:b10,guide:b12,start:b11,leftstick:b13,rightstick:b14,leftshoulder:b6,rightshoulder:b7,dpup:b15,dpdown:b16,dpleft:b17,dpright:b18,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,crc:4d9b,platform:Linux,"
+
+# Keep PortMaster's gamecontrollerdb.txt aligned with the RG Slide 21-button mapping.
+PM_GCDB="/opt/tools/PortMaster/gamecontrollerdb.txt"
+RGSLIDE_GCDB_FILE="/usr/share/rgslide/ports/rgslide-gamecontrollerdb.txt"
+if [ -f "$PM_GCDB" ] && [ -r "$RGSLIDE_GCDB_FILE" ] && ! grep -q '^19009b4d4b4800000111000000010000,' "$PM_GCDB" 2>/dev/null; then
+    tmpdb="$(mktemp /tmp/gcdb.XXXXXX)"
+    cat "$RGSLIDE_GCDB_FILE" > "$tmpdb"
+    grep -v '^190000004b4800000111000000010000,' "$PM_GCDB" >> "$tmpdb" 2>/dev/null || true
+    mv -f "$tmpdb" "$PM_GCDB" 2>/dev/null || rm -f "$tmpdb"
+fi
+
+if [ $# -lt 1 ]; then
+    echo "Usage: rgslide-mainline-port-launch <script.sh> [args...]" >&2
+    exit 2
+fi
+
+script="$1"
+shift
+
+# Disable Ubuntu-packaged libSDL2_image copies linked against libjpeg.so.8
+# so Debian 13's native libSDL2_image (libjpeg.so.62) is used instead.
+script_dir="$(dirname "$script")"
+for cand in "$script_dir"/*/libs/libSDL2_image-2.0.so.0 "$script_dir"/*/libs.aarch64/libSDL2_image-2.0.so.0; do
+    if [ -f "$cand" ] && ldd "$cand" 2>/dev/null | grep -q 'libjpeg.so.8 => not found'; then
+        mv -f "$cand" "${cand}.bak" 2>/dev/null || true
+    fi
+done
+
+mkdir -p /run/rgslide 2>/dev/null || true
+echo game > /run/rgslide/session 2>/dev/null || true
+if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
+    /usr/local/sbin/rgslide-mainline-refresh game 2>/dev/null || true
+fi
+
+bash "$script" "$@"
+rc=$?
+
+if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
+    /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
+fi
+echo menu > /run/rgslide/session 2>/dev/null || true
+exit "$rc"
