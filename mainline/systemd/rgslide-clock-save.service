@@ -1,0 +1,6 @@
+[Unit]
+Description=Sync NTP and persist current wall-clock time to disk
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rgslide-clock sync

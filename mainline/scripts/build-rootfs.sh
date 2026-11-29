@@ -288,6 +288,7 @@ sudo cp -a "$STAGE/usr/share/rgslide/ports/rgslide-gamecontrollerdb.txt" \
 sudo chmod 0644 "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
 [ -d "$STAGE/opt/retroarch/share/assets" ] && \
     sudo ln -sfn /opt/retroarch/share/assets "$HDIR/.config/retroarch/assets"
+sudo ln -sfn /opt/retroarch/config "$HDIR/.config/retroarch/config"
 sudo ln -sfn /home/console/ROMs "$HDIR/roms"
 sudo ln -sfn /home/console/ROMs "$STAGE/roms"
 

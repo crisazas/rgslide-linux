@@ -1,1 +1,3 @@
 desmume_pointer_type = "touch"
+desmume_cpu_mode = "jit"
+desmume_num_cores = "4"

@@ -1,7 +1,9 @@
 #!/bin/sh
 # Native RetroArch launcher for RG Slide on mainline Linux 6.18 + Mesa Panfrost KMS.
-# Invokes Debian's native /usr/bin/retroarch with Mesa GLVND (50_mesa.json) and
-# appends /etc/rgslide-mainline-retroarch.cfg on top of /etc/retroarch.cfg.
+# - When launched from ES-DE as `-L <core.so> <rom>`, delegates to hotkey-launch.py
+#   so Select+Home saves state and opens the RG Slide Control Panel cleanly.
+# - Merges /etc/rgslide-mainline-retroarch.cfg + refresh rate + optional stdin_cmd
+#   into a single temporary appendconfig file (avoiding RetroArch 1.20 separator issues).
 set -u
 
 export HOME=/home/console
@@ -10,22 +12,43 @@ export LOGNAME=console
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu:/opt/retroarch/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
+SUP="/usr/local/lib/rgslide/hotkey-launch.py"
+if [ -z "${RGSLIDE_IN_SUPERVISOR:-}" ] && [ -z "${RGSLIDE_NO_HOTKEY:-}" ] && \
+   [ "${1:-}" = "-L" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] && [ "$#" -eq 3 ] && \
+   [ -r "$SUP" ] && command -v python3 >/dev/null 2>&1; then
+    exec python3 "$SUP" "$2" "$3"
+fi
+
 mkdir -p /run/rgslide 2>/dev/null || true
 echo game > /run/rgslide/session 2>/dev/null || true
 
-EXTRA_CFG=""
 REFRESH=$(sed -n 's/^REFRESH=//p' /etc/default/rgslide-display 2>/dev/null | tail -n 1 | tr -d "\"' ")
 if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh game 2>/dev/null || true
 fi
+
+TMP_CFG="/tmp/rgslide-ra-effective.cfg"
+cat /etc/rgslide-mainline-retroarch.cfg > "$TMP_CFG" 2>/dev/null || : > "$TMP_CFG"
 if [ "$REFRESH" = "120" ]; then
-    printf 'video_refresh_rate = "120.000000"\n' > /tmp/rgslide-ra-refresh.cfg 2>/dev/null || true
-    EXTRA_CFG="/tmp/rgslide-ra-refresh.cfg"
+    printf '\nvideo_refresh_rate = "120.000000"\n' >> "$TMP_CFG"
+else
+    printf '\nvideo_refresh_rate = "60.000000"\n' >> "$TMP_CFG"
+fi
+if [ "${RGSLIDE_STDIN_CMD:-0}" = "1" ]; then
+    printf 'stdin_cmd_enable = "true"\n' >> "$TMP_CFG"
+fi
+
+if [ -n "${RGSLIDE_IN_SUPERVISOR:-}" ]; then
+    # exec directly so hotkey-launch.py holds RetroArch's real PID for instant SIGTERM + auto-savestate
+    exec /usr/bin/retroarch \
+        --config "${RGSLIDE_RA_CONFIG:-/etc/retroarch.cfg}" \
+        --appendconfig="$TMP_CFG" \
+        "$@"
 fi
 
 /usr/bin/retroarch \
     --config "${RGSLIDE_RA_CONFIG:-/etc/retroarch.cfg}" \
-    --appendconfig="/etc/rgslide-mainline-retroarch.cfg${EXTRA_CFG:+|$EXTRA_CFG}" \
+    --appendconfig="$TMP_CFG" \
     "$@"
 rc=$?
 
@@ -33,6 +56,5 @@ rc=$?
 if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
 fi
-
 echo menu > /run/rgslide/session 2>/dev/null || true
 exit "$rc"

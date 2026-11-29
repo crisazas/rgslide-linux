@@ -487,6 +487,7 @@ cmd_kill_game() {
 	( sleep 1; pkill -9 -x retroarch 2>/dev/null || true ) >/dev/null 2>&1 &
 	# Cerrar rgslide-ui (el panel) para volver directo a ES-DE
 	pkill -TERM -x rgslide-ui 2>/dev/null || true
+	pkill -TERM -x rgslide-ui.bin 2>/dev/null || true
 }
 
 c=$1; [ $# -gt 0 ] && shift

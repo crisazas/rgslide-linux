@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""rgslide-rumble: Trigger haptic feedback pulses via sc27xx:vibrator (evdev FF_RUMBLE)."""
+import argparse
+import fcntl
+import os
+import struct
+import sys
+import time
+
+EV_FF, FF_RUMBLE, FF_GAIN = 0x15, 0x50, 0x60
+EVIOCSFF = 0x40304580
+EVIOCRMFF = 0x40044581
+NAME = "sc27xx:vibrator"
+
+
+def find_event():
+    cur = None
+    try:
+        for line in open("/proc/bus/input/devices"):
+            if line.startswith("N: Name="):
+                cur = line.split("=", 1)[1].strip().strip('"')
+            elif line.startswith("H: Handlers=") and cur == NAME:
+                for w in line.split("=", 1)[1].split():
+                    if w.startswith("event"):
+                        return "/dev/input/" + w
+    except OSError:
+        pass
+    return None
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("-d", type=int, default=200, help="pulse duration in ms")
+    p.add_argument("-i", type=int, default=100, help="strong intensity 0-100")
+    p.add_argument("-w", type=int, help="weak intensity 0-100")
+    p.add_argument("-n", type=int, default=1, help="number of pulses")
+    p.add_argument("-p", type=int, default=100, help="pause between pulses in ms")
+    p.add_argument("-e", help="override evdev device path")
+    o = p.parse_args()
+
+    dev = o.e or find_event()
+    if not dev:
+        sys.exit(f"rgslide-rumble: {NAME} not found in /proc/bus/input/devices")
+
+    strong = max(0, min(100, o.i)) * 65535 // 100
+    weak = max(0, min(100, o.i if o.w is None else o.w)) * 65535 // 100
+    ms = max(1, min(o.d, 30000))
+
+    fd = os.open(dev, os.O_RDWR)
+    try:
+        eff = bytearray(
+            struct.pack("HhHHHHHH", FF_RUMBLE, -1, 0, 0, 0, ms, 0, 0)
+            + struct.pack("HH", strong, weak)
+        )
+        eff += bytes(48 - len(eff))
+        buf = fcntl.ioctl(fd, EVIOCSFF, bytes(eff))
+        eid = struct.unpack("Hh", buf[:4])[1]
+        os.write(fd, struct.pack("llHHi", 0, 0, EV_FF, FF_GAIN, 0xFFFF))
+        for k in range(o.n):
+            os.write(fd, struct.pack("llHHi", 0, 0, EV_FF, eid, 1))
+            time.sleep(ms / 1000.0)
+            if k + 1 < o.n:
+                time.sleep(o.p / 1000.0)
+        time.sleep(0.05)
+        fcntl.ioctl(fd, EVIOCRMFF, eid)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    main()

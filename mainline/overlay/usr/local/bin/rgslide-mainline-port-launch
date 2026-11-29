@@ -46,8 +46,15 @@ if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh game 2>/dev/null || true
 fi
 
-bash "$script" "$@"
-rc=$?
+SUP="/usr/local/lib/rgslide/hotkey-launch.py"
+if [ "$(basename "$script")" != "PortMaster.sh" ] && [ -z "${RGSLIDE_NO_HOTKEY:-}" ] && \
+   [ -r "$SUP" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$SUP" -- bash "$script" "$@"
+    rc=$?
+else
+    bash "$script" "$@"
+    rc=$?
+fi
 
 if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true

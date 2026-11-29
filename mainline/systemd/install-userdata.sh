@@ -27,6 +27,8 @@ install_into_dir() {
 
     install -d "$SBIN" "$BIN" "$SYS" "$WANTS" "$NET" "$ROOT/etc" \
         "$SYS/bluetooth.service.d" \
+        "$SYS/sysinit.target.wants" \
+        "$SYS/timers.target.wants" \
         "$ROOT/usr/share/rgslide/ui" \
         "$ROOT/usr/share/rgslide/settings" \
         "$ROOT/usr/share/rgslide/lang" \
@@ -72,6 +74,21 @@ install_into_dir() {
         ln -sf "/etc/systemd/system/$u" "$WANTS/$u"
     done
 
+    # Wall-clock persistence (restores clock offline on boot; saves every 5 min + shutdown)
+    install -m 0644 "$HERE/rgslide-clock.service" "$SYS/rgslide-clock.service"
+    install -m 0644 "$HERE/rgslide-clock-save.service" "$SYS/rgslide-clock-save.service"
+    install -m 0644 "$HERE/rgslide-clock-save.timer" "$SYS/rgslide-clock-save.timer"
+    ln -sf "/etc/systemd/system/rgslide-clock.service" "$SYS/sysinit.target.wants/rgslide-clock.service"
+    ln -sf "/etc/systemd/system/rgslide-clock-save.timer" "$SYS/timers.target.wants/rgslide-clock-save.timer"
+
+    # Mask kernel deep-sleep/hibernate targets (instant standby is handled by rgslide-mainline-sleepd)
+    for unit in \
+        sleep.target suspend.target hibernate.target hybrid-sleep.target \
+        systemd-suspend.service systemd-hibernate.service \
+        systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service; do
+        ln -sfn /dev/null "$SYS/$unit"
+    done
+
     # Default symlinks for rgslide-ctl on pure Stage 2 images (without Stage 1 scripts)
     for helper in brightness volume fan; do
         if [ ! -e "$SBIN/rgslide-$helper" ]; then
@@ -97,7 +114,10 @@ EOF
         cp -a "$OVERLAY_DIR/." "$ROOT/"
         chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
             "$BIN/rgslide-mainline-port-launch" "$SBIN/rgslide-resize" \
+            "$SBIN/rgslide-rumble" "$SBIN/rgslide-clock" \
+            "$ROOT/usr/sbin/mount.squashfs" \
             "$ROOT/usr/local/lib/rgslide/ctl.py" \
+            "$ROOT/usr/local/lib/rgslide/hotkey-launch.py" \
             "$ROOT/usr/share/rgslide/ports/PortMaster.sh" 2>/dev/null || true
         ln -sf /usr/local/bin/rgslide-esde-retroarch "$BIN/retroarch"
     fi
