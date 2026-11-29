@@ -338,6 +338,15 @@ sudo tee "$HDIR/ES-DE/custom_systems/es_systems.xml" >/dev/null <<'XML'
         <platform>pc</platform>
         <theme>ports</theme>
     </system>
+    <system>
+        <name>android</name>
+        <fullname>Android</fullname>
+        <path>%ROMPATH%/android</path>
+        <extension>.sh .SH</extension>
+        <command>/bin/sh %ROM%</command>
+        <platform>android</platform>
+        <theme>android</theme>
+    </system>
 </systemList>
 XML
 

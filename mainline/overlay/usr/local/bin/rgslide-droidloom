@@ -1,0 +1,486 @@
+#!/usr/bin/env bash
+# Native Droidloom (Android 17) & Wayland touch File Manager launcher for
+# Anbernic RG Slide on mainline Linux 6.18 LTS + Arch Linux ARM + Mesa Panfrost.
+#
+# Subcommands:
+#   launch <package> [--component <component>] [--activity <activity>]
+#       Starts labwc (borderless 1280x960 on /dev/dri/card1 + Panfrost),
+#       boots droidloom.service, launches the requested Android package,
+#       and returns cleanly to ES-DE on Start+Back (/run/rgslide/exit-request)
+#       or when labwc exits.
+#   sync [--boot]
+#       Refreshes ~/ROMs/android/*.sh shortcuts for ES-DE from Droidloom.
+#   install-apks
+#       Safely installs all *.apk files in ~/ROMs/android/apks/ via
+#       droidloomctl install, archiving installed APKs under apks/installed/
+#       and refreshing ES-DE shortcuts.
+#   install-apk <file.apk>
+#       Installs a single APK file into Droidloom and refreshes ES-DE shortcuts.
+#   filemanager [directory]
+#       Launches Thunar (touch-friendly GTK3 Wayland) fullscreen inside labwc
+#       and returns cleanly to ES-DE when closed or on Start+Back.
+set -u
+
+USER_NAME="${USER:-console}"
+HOME_DIR="${HOME:-/home/console}"
+UID_NUM="$(id -u)"
+export HOME="$HOME_DIR"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+RUN_DIR="/run/rgslide"
+SESSION_FILE="${RUN_DIR}/session"
+EXIT_FILE="${RUN_DIR}/exit-request"
+SETTINGS_FILE="${RUN_DIR}/settings-request"
+REFRESH_BIN="/usr/local/sbin/rgslide-mainline-refresh"
+RUMBLE_BIN="/usr/local/sbin/rgslide-rumble"
+
+ANDROID_DIR="${HOME_DIR}/ROMs/android"
+APKS_DIR="${ANDROID_DIR}/apks"
+INSTALLED_DIR="${APKS_DIR}/installed"
+FAILED_DIR="${APKS_DIR}/failed"
+INSTALL_LOG="${APKS_DIR}/install.log"
+AUTO_MARKER="# RGSLIDE-DROIDLOOM-AUTO"
+
+LABWC_PID=""
+OWNED_LABWC=0
+STOP_DROIDLOOM_ON_EXIT=0
+
+log() {
+    printf '[rgslide-droidloom] %s\n' "$*" >&2
+}
+
+buzz() {
+    local count="${1:-1}" ms="${2:-80}"
+    if [ -x "$RUMBLE_BIN" ]; then
+        "$RUMBLE_BIN" -d "$ms" -n "$count" -p 90 >/dev/null 2>&1 &
+    fi
+}
+
+clear_flags() {
+    rm -f "$EXIT_FILE" "$SETTINGS_FILE" 2>/dev/null || \
+        sudo -n rm -f "$EXIT_FILE" "$SETTINGS_FILE" 2>/dev/null || true
+}
+
+take_exit_flag() {
+    [ -e "$EXIT_FILE" ] || return 1
+    rm -f "$EXIT_FILE" 2>/dev/null || sudo -n rm -f "$EXIT_FILE" 2>/dev/null || true
+    return 0
+}
+
+set_session() {
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    printf '%s\n' "$1" > "$SESSION_FILE" 2>/dev/null || true
+}
+
+set_refresh() {
+    if [ -x "$REFRESH_BIN" ]; then
+        "$REFRESH_BIN" "$1" >/dev/null 2>&1 || true
+    fi
+}
+
+ensure_labwc_config() {
+    local cfg_dir="${HOME_DIR}/.config/labwc"
+    if [ ! -f "${cfg_dir}/rc.xml" ]; then
+        mkdir -p "$cfg_dir"
+        cat > "${cfg_dir}/rc.xml" <<'EOF'
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>client</decoration>
+  </core>
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no">
+      <action name="Maximize"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>
+EOF
+    fi
+}
+
+find_wayland_socket() {
+    local sock
+    for sock in "${XDG_RUNTIME_DIR}"/wayland-*; do
+        [ -S "$sock" ] || continue
+        case "$sock" in
+            *.lock) continue ;;
+        esac
+        basename "$sock"
+        return 0
+    done
+    return 1
+}
+
+start_labwc() {
+    local existing=""
+    if existing="$(find_wayland_socket)" && pgrep -x labwc >/dev/null 2>&1; then
+        export WAYLAND_DISPLAY="$existing"
+        export XDG_CURRENT_DESKTOP="labwc"
+        systemctl --user set-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP=labwc 2>/dev/null || true
+        OWNED_LABWC=0
+        return 0
+    fi
+
+    ensure_labwc_config
+    rm -f "${XDG_RUNTIME_DIR}"/wayland-* 2>/dev/null || true
+
+    WLR_DRM_DEVICES=/dev/dri/card1 \
+    WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 \
+    LIBSEAT_BACKEND=seatd \
+    XDG_CURRENT_DESKTOP=labwc \
+        /usr/bin/labwc >/tmp/rgslide-labwc.log 2>&1 &
+    LABWC_PID=$!
+    OWNED_LABWC=1
+
+    local i sock=""
+    for i in $(seq 1 50); do
+        if ! kill -0 "$LABWC_PID" 2>/dev/null; then
+            log "labwc exited prematurely (see /tmp/rgslide-labwc.log)"
+            return 1
+        fi
+        if sock="$(find_wayland_socket)"; then
+            export WAYLAND_DISPLAY="$sock"
+            export XDG_CURRENT_DESKTOP="labwc"
+            systemctl --user set-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP=labwc 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.1
+    done
+
+    log "timed out waiting for labwc Wayland socket"
+    return 1
+}
+
+stop_labwc() {
+    if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ]; then
+        if kill -0 "$LABWC_PID" 2>/dev/null; then
+            kill -TERM "$LABWC_PID" 2>/dev/null || true
+            local i
+            for i in $(seq 1 30); do
+                kill -0 "$LABWC_PID" 2>/dev/null || break
+                sleep 0.1
+            done
+            kill -9 "$LABWC_PID" 2>/dev/null || true
+        fi
+        wait "$LABWC_PID" 2>/dev/null || true
+        LABWC_PID=""
+        OWNED_LABWC=0
+    fi
+}
+
+cleanup_session() {
+    if [ "$STOP_DROIDLOOM_ON_EXIT" -eq 1 ]; then
+        systemctl --user stop droidloom.service >/dev/null 2>&1 || true
+        STOP_DROIDLOOM_ON_EXIT=0
+    fi
+    stop_labwc
+    clear_flags
+    set_refresh es
+    set_session menu
+}
+
+ensure_droidloom_ready() {
+    if ! systemctl --user is-active --quiet droidloom.service; then
+        systemctl --user start droidloom.service
+    fi
+    droidloomctl wait
+}
+
+sanitize_filename() {
+    printf '%s' "$1" \
+        | tr '/\\:*?"<>|' '_________' \
+        | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
+}
+
+write_builtin_shortcuts() {
+    mkdir -p "$ANDROID_DIR" "$APKS_DIR" "$INSTALLED_DIR" "$FAILED_DIR"
+
+    cat > "${ANDROID_DIR}/00 Android Settings.sh" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom launch com.android.settings --component com.android.settings/com.android.settings.Settings
+EOF
+    cat > "${ANDROID_DIR}/01 Android Files.sh" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom launch com.android.documentsui --component com.android.documentsui/com.android.documentsui.LauncherActivity
+EOF
+    cat > "${ANDROID_DIR}/02 Install APKs.sh" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom install-apks
+EOF
+    cat > "${ANDROID_DIR}/03 Sync Android Apps.sh" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom sync --boot
+EOF
+    cat > "${ANDROID_DIR}/04 File Manager (Touch).sh" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs/android/apks
+EOF
+    chmod 0755 \
+        "${ANDROID_DIR}/00 Android Settings.sh" \
+        "${ANDROID_DIR}/01 Android Files.sh" \
+        "${ANDROID_DIR}/02 Install APKs.sh" \
+        "${ANDROID_DIR}/03 Sync Android Apps.sh" \
+        "${ANDROID_DIR}/04 File Manager (Touch).sh"
+}
+
+sync_shortcuts_from_desktop_and_ctl() {
+    write_builtin_shortcuts
+
+    # Remove previously auto-generated app shortcuts only (never touch user scripts)
+    local f
+    for f in "${ANDROID_DIR}"/*.sh; do
+        [ -f "$f" ] || continue
+        if grep -q "^${AUTO_MARKER}$" "$f" 2>/dev/null; then
+            rm -f "$f"
+        fi
+    done
+
+    local count=0
+    local apps_raw=""
+    if systemctl --user is-active --quiet droidloom.service; then
+        apps_raw="$(droidloomctl applications 2>/dev/null | grep $'\t' || true)"
+    fi
+
+    if [ -n "$apps_raw" ]; then
+        local name comp pkg safe out
+        while IFS=$'\t' read -r name comp; do
+            [ -n "$name" ] && [ -n "$comp" ] || continue
+            pkg="${comp%%/*}"
+            case "$pkg" in
+                com.android.settings|com.android.documentsui) continue ;;
+            esac
+            safe="$(sanitize_filename "$name")"
+            [ -n "$safe" ] || safe="$pkg"
+            out="${ANDROID_DIR}/${safe}.sh"
+            cat > "$out" <<EOF
+#!/bin/sh
+${AUTO_MARKER}
+exec /usr/local/bin/rgslide-droidloom launch $(printf '%q' "$pkg") --component $(printf '%q' "$comp")
+EOF
+            chmod 0755 "$out"
+            count=$((count + 1))
+        done <<< "$apps_raw"
+    else
+        # Fallback: read exported .desktop files when Android cell is stopped
+        local df name pkg comp safe out
+        for df in "${HOME_DIR}/.local/share/applications"/droidloom-*.desktop; do
+            [ -f "$df" ] || continue
+            name="$(sed -n 's/^Name=//p' "$df" | head -n1)"
+            pkg="$(sed -n 's/^X-Droidloom-Package=//p' "$df" | head -n1)"
+            comp="$(sed -n 's/^X-Droidloom-Component=//p' "$df" | head -n1)"
+            [ -n "$pkg" ] || continue
+            case "$pkg" in
+                com.android.settings|com.android.documentsui) continue ;;
+            esac
+            safe="$(sanitize_filename "${name:-$pkg}")"
+            [ -n "$safe" ] || safe="$pkg"
+            out="${ANDROID_DIR}/${safe}.sh"
+            if [ -n "$comp" ]; then
+                cat > "$out" <<EOF
+#!/bin/sh
+${AUTO_MARKER}
+exec /usr/local/bin/rgslide-droidloom launch $(printf '%q' "$pkg") --component $(printf '%q' "$comp")
+EOF
+            else
+                cat > "$out" <<EOF
+#!/bin/sh
+${AUTO_MARKER}
+exec /usr/local/bin/rgslide-droidloom launch $(printf '%q' "$pkg")
+EOF
+            fi
+            chmod 0755 "$out"
+            count=$((count + 1))
+        done
+    fi
+
+    log "synced ${count} user Android app shortcut(s) in ${ANDROID_DIR}"
+}
+
+cmd_launch() {
+    if [ $# -lt 1 ]; then
+        log "usage: rgslide-droidloom launch <package> [--component <pkg/activity>]"
+        return 2
+    fi
+    local pkg="$1"
+    shift
+    local extra_args=("$@")
+
+    trap cleanup_session EXIT INT TERM
+    clear_flags
+    set_session game
+
+    start_labwc || return 1
+    STOP_DROIDLOOM_ON_EXIT=1
+    ensure_droidloom_ready || return 1
+
+    log "launching ${pkg}..."
+    droidloomctl launch "$pkg" "${extra_args[@]}" || return 1
+    sync_shortcuts_from_desktop_and_ctl >/dev/null 2>&1 || true
+
+    while true; do
+        if take_exit_flag; then
+            log "exit-request received (Start+Back); returning to ES-DE"
+            buzz 1 80
+            break
+        fi
+        if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && ! kill -0 "$LABWC_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.25
+    done
+}
+
+cmd_sync() {
+    local boot=0
+    if [ "${1:-}" = "--boot" ]; then
+        boot=1
+    fi
+    if [ "$boot" -eq 1 ] && ! systemctl --user is-active --quiet droidloom.service; then
+        trap cleanup_session EXIT INT TERM
+        start_labwc || true
+        STOP_DROIDLOOM_ON_EXIT=1
+        ensure_droidloom_ready || true
+    fi
+    sync_shortcuts_from_desktop_and_ctl
+    buzz 1 60
+}
+
+cmd_install_apks() {
+    mkdir -p "$APKS_DIR" "$INSTALLED_DIR" "$FAILED_DIR"
+    shopt -s nullglob
+    local apks=("${APKS_DIR}"/*.apk "${APKS_DIR}"/*.APK)
+    shopt -u nullglob
+
+    if [ "${#apks[@]}" -eq 0 ]; then
+        printf '[%s] No .apk files found in %s\n' "$(date -Iseconds)" "$APKS_DIR" | tee -a "$INSTALL_LOG"
+        buzz 2 60
+        return 0
+    fi
+
+    local was_running=0
+    if systemctl --user is-active --quiet droidloom.service; then
+        was_running=1
+    else
+        trap cleanup_session EXIT INT TERM
+        start_labwc || return 1
+        STOP_DROIDLOOM_ON_EXIT=1
+        ensure_droidloom_ready || return 1
+    fi
+
+    local ok=0 fail=0 apk base
+    for apk in "${apks[@]}"; do
+        base="$(basename "$apk")"
+        printf '[%s] Installing %s...\n' "$(date -Iseconds)" "$base" | tee -a "$INSTALL_LOG"
+        if droidloomctl install "$apk" >>"$INSTALL_LOG" 2>&1; then
+            mv -f "$apk" "${INSTALLED_DIR}/${base}"
+            printf '[%s] OK: %s\n' "$(date -Iseconds)" "$base" | tee -a "$INSTALL_LOG"
+            ok=$((ok + 1))
+        else
+            mv -f "$apk" "${FAILED_DIR}/${base}"
+            printf '[%s] FAILED: %s\n' "$(date -Iseconds)" "$base" | tee -a "$INSTALL_LOG"
+            fail=$((fail + 1))
+        fi
+    done
+
+    sync_shortcuts_from_desktop_and_ctl
+    if [ "$fail" -eq 0 ]; then
+        buzz 1 100
+    else
+        buzz 2 100
+    fi
+    log "APK install summary: ok=${ok}, failed=${fail} (log: ${INSTALL_LOG})"
+    [ "$was_running" -eq 1 ] || true
+    return 0
+}
+
+cmd_install_apk() {
+    local apk="${1:-}"
+    if [ -z "$apk" ] || [ ! -f "$apk" ]; then
+        log "usage: rgslide-droidloom install-apk <file.apk>"
+        return 2
+    fi
+    local was_running=0
+    if systemctl --user is-active --quiet droidloom.service; then
+        was_running=1
+    else
+        trap cleanup_session EXIT INT TERM
+        start_labwc || return 1
+        STOP_DROIDLOOM_ON_EXIT=1
+        ensure_droidloom_ready || return 1
+    fi
+    if droidloomctl install "$apk"; then
+        sync_shortcuts_from_desktop_and_ctl
+        buzz 1 100
+    else
+        buzz 2 100
+        return 1
+    fi
+    [ "$was_running" -eq 1 ] || true
+}
+
+cmd_filemanager() {
+    local target_dir="${1:-${HOME_DIR}/ROMs}"
+    mkdir -p "$target_dir" 2>/dev/null || true
+
+    trap cleanup_session EXIT INT TERM
+    clear_flags
+    set_session game
+
+    start_labwc || return 1
+
+    GDK_BACKEND=wayland \
+    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+        /usr/bin/thunar "$target_dir" >/tmp/rgslide-thunar.log 2>&1 &
+    local fm_pid=$!
+
+    while kill -0 "$fm_pid" 2>/dev/null; do
+        if take_exit_flag; then
+            log "exit-request received (Start+Back); closing File Manager"
+            buzz 1 80
+            kill -TERM "$fm_pid" 2>/dev/null || true
+            sleep 0.3
+            kill -9 "$fm_pid" 2>/dev/null || true
+            break
+        fi
+        if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && ! kill -0 "$LABWC_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.25
+    done
+    wait "$fm_pid" 2>/dev/null || true
+}
+
+case "${1:-}" in
+    launch)
+        shift
+        cmd_launch "$@"
+        ;;
+    sync)
+        shift
+        cmd_sync "$@"
+        ;;
+    install-apks)
+        shift
+        cmd_install_apks "$@"
+        ;;
+    install-apk)
+        shift
+        cmd_install_apk "$@"
+        ;;
+    filemanager)
+        shift
+        cmd_filemanager "$@"
+        ;;
+    *)
+        cat >&2 <<'USAGE'
+Usage:
+  rgslide-droidloom launch <package> [--component <pkg/activity>]
+  rgslide-droidloom sync [--boot]
+  rgslide-droidloom install-apks
+  rgslide-droidloom install-apk <file.apk>
+  rgslide-droidloom filemanager [directory]
+USAGE
+        exit 2
+        ;;
+esac

@@ -10,6 +10,8 @@
 #   ./mainline/scripts/build-rootfs-arch.sh [output.ext4]
 #   ./mainline/scripts/build-rootfs.sh arch [output.ext4]
 #   DEVICE=rgslide SIZE=4096M ./mainline/scripts/build-rootfs-arch.sh
+#   WITH_DROIDLOOM=1 ./mainline/scripts/build-rootfs-arch.sh
+#   WITH_DROIDLOOM=1 WITH_DROIDLOOM_GAPPS=1 ./mainline/scripts/build-rootfs-arch.sh
 #   REBUILD_BASE=1 ./mainline/scripts/build-rootfs-arch.sh
 
 set -euo pipefail
@@ -20,10 +22,20 @@ OUT_MAIN="$ROOT_DIR/out/mainline"
 DEVICE="${DEVICE:-rgslide}"
 KV="${KV:-6.18.60}"
 KREL="${KREL:-${KV}-rgslide-m0}"
-IMG="${1:-$OUT_MAIN/rootfs-mainline-arch-${DEVICE}.ext4}"
-SIZE="${SIZE:-4096M}"
+WITH_DROIDLOOM="${WITH_DROIDLOOM:-0}"
+WITH_DROIDLOOM_GAPPS="${WITH_DROIDLOOM_GAPPS:-0}"
+if [ "$WITH_DROIDLOOM" = "1" ]; then
+    DEFAULT_IMG="$OUT_MAIN/rootfs-mainline-arch-droidloom-${DEVICE}.ext4"
+    DEFAULT_BASE="$OUT_MAIN/base-rootfs-arch-droidloom"
+    SIZE="${SIZE:-7168M}"
+else
+    DEFAULT_IMG="$OUT_MAIN/rootfs-mainline-arch-${DEVICE}.ext4"
+    DEFAULT_BASE="$OUT_MAIN/base-rootfs-arch"
+    SIZE="${SIZE:-4096M}"
+fi
+IMG="${1:-$DEFAULT_IMG}"
 
-BASE_DIR="${BASE_DIR:-$OUT_MAIN/base-rootfs-arch}"
+BASE_DIR="${BASE_DIR:-$DEFAULT_BASE}"
 DL_DIR="${DL_DIR:-$OUT_MAIN/downloads}"
 ALARM_URL="${ALARM_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}"
 ALARM_TARBALL="${ALARM_TARBALL:-$DL_DIR/ArchLinuxARM-aarch64-latest.tar.gz}"
@@ -38,6 +50,11 @@ ARCH_PKGS="base systemd systemd-sysvcompat sudo openssh e2fsprogs kmod \
   openal libvorbis libmodplug opusfile libtheora noto-fonts ttf-dejavu \
   libinih ffmpeg freetype2 harfbuzz icu retroarch squashfuse fuse3 weston \
   xorg-xwayland"
+DROIDLOOM_PKGS="labwc seatd wayland-utils grim thunar adwaita-icon-theme \
+  hicolor-icon-theme android-tools droidloom-runtime droidloom-image"
+if [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
+    DROIDLOOM_PKGS="$DROIDLOOM_PKGS droidloom-gapps"
+fi
 
 # Fail fast if required local kernel/module/UI artifacts are missing
 DEVICE="$DEVICE" KV="$KV" KREL="$KREL" \
@@ -55,11 +72,19 @@ umnt_base() {
     done
 }
 
+NEED_BASE=0
 if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
    [ ! -x "$BASE_DIR/usr/bin/amixer" ] || [ ! -x "$BASE_DIR/usr/lib/systemd/systemd-timesyncd" ] || \
    [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ] || [ ! -x "$BASE_DIR/usr/bin/zip" ] || \
    [ ! -x "$BASE_DIR/usr/bin/Xwayland" ] || [ ! -x "$BASE_DIR/usr/bin/pipewire" ] || \
    [ ! -x "$BASE_DIR/usr/bin/wireplumber" ]; then
+    NEED_BASE=1
+fi
+if [ "$WITH_DROIDLOOM" = "1" ] && { [ ! -x "$BASE_DIR/usr/bin/droidloomd" ] || [ ! -x "$BASE_DIR/usr/bin/labwc" ] || [ ! -x "$BASE_DIR/usr/bin/thunar" ]; }; then
+    NEED_BASE=1
+fi
+
+if [ "$NEED_BASE" = "1" ]; then
     if [ ! -x /usr/bin/qemu-aarch64-static ]; then
         echo "[build-rootfs-arch] ERROR: /usr/bin/qemu-aarch64-static not found." >&2
         echo "Please install qemu-user-static on the host (e.g. sudo apt-get install qemu-user-static)." >&2
@@ -117,6 +142,22 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
         sudo sed -i '/^\[options\]/a IgnorePkg = linux-aarch64 linux-aarch64-headers linux-firmware linux-firmware-*' "$BASE_DIR/etc/pacman.conf"
     fi
 
+    EXTRA_CHROOT_PKGS=""
+    if [ "$WITH_DROIDLOOM" = "1" ]; then
+        sudo install -d "$BASE_DIR/etc/pacman.d"
+        sudo tee "$BASE_DIR/etc/pacman.d/droidloom.conf" >/dev/null <<'EOF'
+[droidloom]
+# Droidloom currently publishes unsigned packages over HTTPS.
+SigLevel = Never
+Server = https://denialwm.github.io/droidloom/aarch64
+CacheServer = https://github.com/denialwm/droidloom/releases/download/packages
+EOF
+        if ! grep -q 'Include = /etc/pacman.d/droidloom.conf' "$BASE_DIR/etc/pacman.conf"; then
+            printf '\nInclude = /etc/pacman.d/droidloom.conf\n' | sudo tee -a "$BASE_DIR/etc/pacman.conf" >/dev/null
+        fi
+        EXTRA_CHROOT_PKGS="$DROIDLOOM_PKGS"
+    fi
+
     sudo chroot "$BASE_DIR" /usr/bin/env LC_ALL=C sh -eu -c "
         pacman-key --init
         pacman-key --populate archlinuxarm
@@ -128,12 +169,13 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
             pacman -Rdd --noconfirm \$drop_pkgs || true
         fi
         pacman -Syu --noconfirm
-        pacman -S --noconfirm --needed $ARCH_PKGS
+        pacman -S --noconfirm --needed $ARCH_PKGS $EXTRA_CHROOT_PKGS
         rm -rf /var/cache/pacman/pkg/*
     "
 
     # Restore clean pacman.conf for native ARM64 runtime while keeping kernel/firmware IgnorePkg
-    # and DisableSandbox (mainline 6.18 rgslide-m0 kernel does not enable CONFIG_SECURITY_LANDLOCK).
+    # and DisableSandbox (mainline 6.18 rgslide-m0 kernel supports Landlock, but DisableSandbox
+    # keeps QEMU/live pacman updates reliable).
     sudo mv -f "$BASE_DIR/etc/pacman.conf.orig" "$BASE_DIR/etc/pacman.conf"
     if grep -q '^#DisableSandbox' "$BASE_DIR/etc/pacman.conf"; then
         sudo sed -i 's/^#DisableSandbox/DisableSandbox/' "$BASE_DIR/etc/pacman.conf"
@@ -142,6 +184,9 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
     fi
     if ! grep -q '^IgnorePkg.*linux-aarch64' "$BASE_DIR/etc/pacman.conf"; then
         sudo sed -i '/^\[options\]/a IgnorePkg = linux-aarch64 linux-aarch64-headers linux-firmware linux-firmware-*' "$BASE_DIR/etc/pacman.conf"
+    fi
+    if [ "$WITH_DROIDLOOM" = "1" ] && ! grep -q 'Include = /etc/pacman.d/droidloom.conf' "$BASE_DIR/etc/pacman.conf"; then
+        printf '\nInclude = /etc/pacman.d/droidloom.conf\n' | sudo tee -a "$BASE_DIR/etc/pacman.conf" >/dev/null
     fi
 
     # Locale, console user (UID 1000), root credentials, SSH host keys, and base systemd units
@@ -157,10 +202,16 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
         else
             usermod -aG wheel,audio,video,input,render console 2>/dev/null || true
         fi
+        if getent group seat >/dev/null 2>&1; then
+            usermod -aG seat console 2>/dev/null || true
+        fi
         echo "console:console" | chpasswd
         echo "root:root" | chpasswd
         ssh-keygen -A >/dev/null 2>&1 || true
         systemctl enable systemd-networkd systemd-resolved systemd-timesyncd sshd getty@ttyGS0 >/dev/null 2>&1 || true
+        if [ -f /usr/lib/systemd/system/seatd.service ]; then
+            systemctl enable seatd.service >/dev/null 2>&1 || true
+        fi
     '
     printf 'console ALL=(ALL) NOPASSWD:ALL\n' | sudo tee "$BASE_DIR/etc/sudoers.d/console" >/dev/null
     sudo chmod 440 "$BASE_DIR/etc/sudoers.d/console"
@@ -319,6 +370,187 @@ EOF
 After=rgslide-mainline-audio.service user@1000.service
 Wants=rgslide-mainline-audio.service user@1000.service
 EOF
+fi
+
+# Configure optional Droidloom (Android 17 Wayland runtime) + touch File Manager (Thunar)
+if [ "$WITH_DROIDLOOM" = "1" ] || [ -x "$STAGE/usr/bin/droidloomd" ]; then
+    echo "[build-rootfs-arch] configuring Droidloom (Android 17) + labwc + Thunar touch File Manager..."
+    sudo install -d -m 0755 \
+        "$STAGE/etc/polkit-1/rules.d" \
+        "$STAGE/etc/systemd/user/droidloom.service.d" \
+        "$STAGE/etc/systemd/system/multi-user.target.wants" \
+        "$STAGE/usr/local/sbin"
+
+    sudo tee "$STAGE/etc/polkit-1/rules.d/50-droidloom-rgslide.rules" >/dev/null <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "droidloomd.service" &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+
+    sudo tee "$STAGE/etc/systemd/user/droidloom.service.d/10-rgslide.conf" >/dev/null <<'EOF'
+[Service]
+Environment=DROIDLOOM_MODE=mobile
+EOF
+
+    # First-boot hardware setup: generates /etc/droidloom/cell.json on real RG Slide hardware
+    # and switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system).
+    sudo tee "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot" >/dev/null <<'EOF'
+#!/bin/sh
+set -eu
+if [ -f /etc/droidloom/cell.json ]; then
+    exit 0
+fi
+if [ ! -x /usr/lib/droidloom/droidloom-package-helper ]; then
+    exit 0
+fi
+/usr/lib/droidloom/droidloom-package-helper setup \
+    --uid 1000 \
+    --data-home /home/console/.local/share \
+    --state-home /home/console/.local/state
+if [ -f /etc/droidloom/cell.json ]; then
+    sed -i 's/"graphics_backend": "drm"/"graphics_backend": "drm_dma_heap"/' /etc/droidloom/cell.json
+fi
+EOF
+    sudo chmod 0755 "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot"
+
+    sudo tee "$STAGE/etc/systemd/system/rgslide-droidloom-setup.service" >/dev/null <<'EOF'
+[Unit]
+Description=RG Slide first-boot Droidloom hardware cell setup
+After=rgslide-mainline-modules.service local-fs.target
+Wants=rgslide-mainline-modules.service
+ConditionPathExists=!/etc/droidloom/cell.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rgslide-droidloom-firstboot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    sudo ln -sfn /etc/systemd/system/rgslide-droidloom-setup.service \
+        "$STAGE/etc/systemd/system/multi-user.target.wants/rgslide-droidloom-setup.service"
+
+    HDIR="$STAGE/home/console"
+    sudo install -d \
+        "$HDIR/.config/labwc" \
+        "$HDIR/.config/droidloom" \
+        "$HDIR/.config/gtk-3.0" \
+        "$HDIR/.config/xfce4/xfconf/xfce-perchannel-xml" \
+        "$HDIR/.config/Thunar" \
+        "$HDIR/ROMs/android/apks/installed" \
+        "$HDIR/ROMs/android/apks/failed"
+
+    sudo tee "$HDIR/.config/labwc/rc.xml" >/dev/null <<'EOF'
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>client</decoration>
+  </core>
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no">
+      <action name="Maximize"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>
+EOF
+
+    sudo tee "$HDIR/.config/droidloom/window-policy-v1.json" >/dev/null <<'EOF'
+{
+  "schema": 1,
+  "default": {
+    "mode": "fit_output"
+  },
+  "applications": {}
+}
+EOF
+
+    sudo tee "$HDIR/.config/gtk-3.0/settings.ini" >/dev/null <<'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-font-name=Noto Sans 12
+gtk-icon-theme-name=Adwaita
+gtk-cursor-theme-size=24
+EOF
+
+    sudo tee "$HDIR/.config/gtk-3.0/bookmarks" >/dev/null <<'EOF'
+file:///home/console/ROMs/android/apks Android APKs
+file:///home/console/ROMs ROMs
+file:///home/console/Downloads Downloads
+file:///home/console Home
+EOF
+
+    sudo tee "$HDIR/.config/xfce4/xfconf/xfce-perchannel-xml/thunar.xml" >/dev/null <<'EOF'
+<?xml version="1.1" encoding="UTF-8"?>
+<channel name="thunar" version="1.0">
+  <property name="last-view" type="string" value="ThunarIconView"/>
+  <property name="last-icon-view-zoom-level" type="string" value="THUNAR_ZOOM_LEVEL_150_PERCENT"/>
+  <property name="misc-single-click" type="bool" value="true"/>
+  <property name="misc-single-click-timeout" type="uint" value="0"/>
+  <property name="last-show-hidden" type="bool" value="false"/>
+  <property name="last-side-pane" type="string" value="ThunarShortcutsPane"/>
+  <property name="last-statusbar-visible" type="bool" value="true"/>
+  <property name="last-menubar-visible" type="bool" value="true"/>
+  <property name="misc-confirm-close-multiple-tabs" type="bool" value="false"/>
+</channel>
+EOF
+
+    sudo tee "$HDIR/.config/Thunar/uca.xml" >/dev/null <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<actions>
+<action>
+	<icon>application-vnd.android.package-archive</icon>
+	<name>Install APK in Android (Droidloom)</name>
+	<submenu></submenu>
+	<unique-id>rgslide-droidloom-install-apk</unique-id>
+	<command>/usr/local/bin/rgslide-droidloom install-apk %f</command>
+	<description>Install the selected APK into Droidloom Android 17</description>
+	<range>*</range>
+	<patterns>*.apk;*.APK</patterns>
+	<other-files/>
+</action>
+</actions>
+EOF
+
+    sudo tee "$HDIR/ROMs/android/00 Android Settings.sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom launch com.android.settings --component com.android.settings/com.android.settings.Settings
+EOF
+    sudo tee "$HDIR/ROMs/android/01 Android Files.sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom launch com.android.documentsui --component com.android.documentsui/com.android.documentsui.LauncherActivity
+EOF
+    sudo tee "$HDIR/ROMs/android/02 Install APKs.sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom install-apks
+EOF
+    sudo tee "$HDIR/ROMs/android/03 Sync Android Apps.sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom sync --boot
+EOF
+    sudo tee "$HDIR/ROMs/android/04 File Manager (Touch).sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs/android/apks
+EOF
+    sudo tee "$HDIR/ROMs/settings/07 Gestor de archivos.sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs
+EOF
+    sudo chmod 0755 \
+        "$HDIR/ROMs/android/00 Android Settings.sh" \
+        "$HDIR/ROMs/android/01 Android Files.sh" \
+        "$HDIR/ROMs/android/02 Install APKs.sh" \
+        "$HDIR/ROMs/android/03 Sync Android Apps.sh" \
+        "$HDIR/ROMs/android/04 File Manager (Touch).sh" \
+        "$HDIR/ROMs/settings/07 Gestor de archivos.sh"
+    sudo chown -R 1000:1000 \
+        "$HDIR/.config/labwc" "$HDIR/.config/droidloom" "$HDIR/.config/gtk-3.0" \
+        "$HDIR/.config/xfce4" "$HDIR/.config/Thunar" \
+        "$HDIR/ROMs/android" "$HDIR/ROMs/settings/07 Gestor de archivos.sh"
 fi
 
 # Isolate native SDL 2.32 for ES-DE & rgslide-ui on KMSDRM: Arch's sdl2-compat (SDL3)

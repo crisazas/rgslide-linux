@@ -1,0 +1,20 @@
+From: rgslide-linux <dev@rgslide-linux>
+Subject: [PATCH] drm/panfrost: advertise DRIVER_SYNCOBJ_TIMELINE
+
+DRM core implements drm_syncobj timeline ioctls generically for drivers
+supporting DRIVER_SYNCOBJ. Advertise DRIVER_SYNCOBJ_TIMELINE on Panfrost
+so explicit Wayland syncobj timelines (wp_linux_drm_syncobj_manager_v1)
+and Droidloom's Android SurfaceFlinger fence handoff work natively on
+Mali-G57 without returning -EOPNOTSUPP.
+
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -703,7 +703,7 @@ static const struct drm_ioctl_desc panfrost_drm_driver_ioctls[] = {
+  * - 1.4 - adds SET_LABEL_BO
+  */
+ static const struct drm_driver panfrost_drm_driver = {
+-	.driver_features	= DRIVER_RENDER | DRIVER_GEM | DRIVER_SYNCOBJ,
++	.driver_features	= DRIVER_RENDER | DRIVER_GEM | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
+ 	.open			= panfrost_open,
+ 	.postclose		= panfrost_postclose,
+ 	.show_fdinfo		= panfrost_show_fdinfo,
