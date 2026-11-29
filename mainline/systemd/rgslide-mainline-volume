@@ -5,12 +5,45 @@ Maps 0-100% onto AGDSP "VBC DAC0 DG Set" attenuation (100% -> DG=20, 1% -> DG=64
 0% -> DG=127 digital mute) and persists the percentage in /var/lib/rgslide/volume.
 """
 import os
+import shutil
 import subprocess
 import sys
 
 STATE_FILE = "/var/lib/rgslide/volume"
 CTL_PY = "/usr/local/lib/rgslide/ctl.py"
 STEP = 5
+PW_UID = int(os.environ.get("RGSLIDE_PW_UID", "1000"))
+PW_RUNTIME = f"/run/user/{PW_UID}"
+
+
+def has_pipewire():
+    return (
+        shutil.which("wpctl") is not None
+        and os.path.exists(f"{PW_RUNTIME}/pipewire-0")
+    )
+
+
+def apply_pipewire_vol(v):
+    env = os.environ.copy()
+    env["XDG_RUNTIME_DIR"] = PW_RUNTIME
+    cmd = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{v}%"]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", "console", "--"] + cmd
+    subprocess.run(
+        cmd,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    mute_cmd = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if v == 0 else "0"]
+    if os.geteuid() == 0:
+        mute_cmd = ["runuser", "-u", "console", "--"] + mute_cmd
+    subprocess.run(
+        mute_cmd,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 def read_vol():
@@ -28,7 +61,14 @@ def save_vol(v):
 
 
 def apply_vol(v):
-    dg = 127 if v == 0 else (64 - (v * 44) // 100)
+    if has_pipewire():
+        apply_pipewire_vol(v)
+        # Keep AGDSP hardware digital gain fixed at clean full-scale (DG=20)
+        # when active, or muted (DG=127) at 0%, so PipeWire controls both the
+        # internal speaker and Bluetooth A2DP sinks smoothly without clipping.
+        dg = 127 if v == 0 else 20
+    else:
+        dg = 127 if v == 0 else (64 - (v * 44) // 100)
     if not os.path.exists(CTL_PY):
         return 1
     rc = subprocess.run(

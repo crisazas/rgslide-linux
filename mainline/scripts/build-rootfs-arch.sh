@@ -32,7 +32,8 @@ DEBIAN_BASE_DIR="${DEBIAN_BASE_DIR:-$OUT_MAIN/base-rootfs}"
 ARCH_PKGS="base systemd systemd-sysvcompat sudo openssh e2fsprogs kmod \
   usbutils pciutils iproute2 iputils ca-certificates vim htop curl unzip zip \
   xmlstarlet which wpa_supplicant iw rfkill bluez bluez-utils alsa-utils \
-  alsa-lib python python-requests python-pillow mesa mesa-utils libdrm \
+  alsa-lib pipewire pipewire-audio pipewire-alsa pipewire-pulse wireplumber \
+  python python-requests python-pillow mesa mesa-utils libdrm \
   libglvnd glu sdl2-compat sdl2_mixer sdl2_image sdl2_ttf sdl2_net sdl2_gfx \
   openal libvorbis libmodplug opusfile libtheora noto-fonts ttf-dejavu \
   libinih ffmpeg freetype2 harfbuzz icu retroarch squashfuse fuse3 weston \
@@ -57,7 +58,8 @@ umnt_base() {
 if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
    [ ! -x "$BASE_DIR/usr/bin/amixer" ] || [ ! -x "$BASE_DIR/usr/lib/systemd/systemd-timesyncd" ] || \
    [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ] || [ ! -x "$BASE_DIR/usr/bin/zip" ] || \
-   [ ! -x "$BASE_DIR/usr/bin/Xwayland" ]; then
+   [ ! -x "$BASE_DIR/usr/bin/Xwayland" ] || [ ! -x "$BASE_DIR/usr/bin/pipewire" ] || \
+   [ ! -x "$BASE_DIR/usr/bin/wireplumber" ]; then
     if [ ! -x /usr/bin/qemu-aarch64-static ]; then
         echo "[build-rootfs-arch] ERROR: /usr/bin/qemu-aarch64-static not found." >&2
         echo "Please install qemu-user-static on the host (e.g. sudo apt-get install qemu-user-static)." >&2
@@ -131,7 +133,13 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
     "
 
     # Restore clean pacman.conf for native ARM64 runtime while keeping kernel/firmware IgnorePkg
+    # and DisableSandbox (mainline 6.18 rgslide-m0 kernel does not enable CONFIG_SECURITY_LANDLOCK).
     sudo mv -f "$BASE_DIR/etc/pacman.conf.orig" "$BASE_DIR/etc/pacman.conf"
+    if grep -q '^#DisableSandbox' "$BASE_DIR/etc/pacman.conf"; then
+        sudo sed -i 's/^#DisableSandbox/DisableSandbox/' "$BASE_DIR/etc/pacman.conf"
+    elif ! grep -q '^DisableSandbox' "$BASE_DIR/etc/pacman.conf"; then
+        sudo sed -i '/^\[options\]/a DisableSandbox' "$BASE_DIR/etc/pacman.conf"
+    fi
     if ! grep -q '^IgnorePkg.*linux-aarch64' "$BASE_DIR/etc/pacman.conf"; then
         sudo sed -i '/^\[options\]/a IgnorePkg = linux-aarch64 linux-aarch64-headers linux-firmware linux-firmware-*' "$BASE_DIR/etc/pacman.conf"
     fi
@@ -185,8 +193,16 @@ sudo cp -a "$BASE_DIR/." "$STAGE/"
 # Strip any stock linux-firmware* blobs from cached bases before installing Marlin3 firmware
 sudo rm -rf "$STAGE/usr/lib/firmware"
 sudo install -d "$STAGE/usr/lib/firmware"
-# Ensure IgnorePkg also protects against split linux-firmware-* packages on cached bases
+# Ensure IgnorePkg & DisableSandbox are active on cached bases, and disable full sysfs
+# udevadm trigger during pacman hooks (prevents an OOT uevent_store oops on live updates).
 sudo sed -i 's/^IgnorePkg = linux-aarch64 linux-aarch64-headers$/IgnorePkg = linux-aarch64 linux-aarch64-headers linux-firmware linux-firmware-*/' "$STAGE/etc/pacman.conf" 2>/dev/null || true
+if grep -q '^#DisableSandbox' "$STAGE/etc/pacman.conf"; then
+    sudo sed -i 's/^#DisableSandbox/DisableSandbox/' "$STAGE/etc/pacman.conf"
+elif ! grep -q '^DisableSandbox' "$STAGE/etc/pacman.conf"; then
+    sudo sed -i '/^\[options\]/a DisableSandbox' "$STAGE/etc/pacman.conf"
+fi
+sudo install -d "$STAGE/etc/systemd"
+sudo touch "$STAGE/etc/systemd/do-not-udevadm-trigger-on-update"
 
 echo "[build-rootfs-arch] 2/3 applying shared Stage 2 hardware overlay..."
 # Compatibility symlinks for Debian font paths expected by rgslide-ui and RetroArch XMB assets
@@ -194,8 +210,116 @@ sudo install -d "$STAGE/usr/share/fonts/truetype"
 [ -d "$STAGE/usr/share/fonts/TTF" ] && sudo ln -sfn /usr/share/fonts/TTF "$STAGE/usr/share/fonts/truetype/dejavu"
 [ -d "$STAGE/usr/share/fonts/noto" ] && sudo ln -sfn /usr/share/fonts/noto "$STAGE/usr/share/fonts/truetype/noto"
 
-DEVICE="$DEVICE" KV="$KV" KREL="$KREL" WPA_GROUP="wheel" SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}" \
+DEVICE="$DEVICE" KV="$KV" KREL="$KREL" WPA_GROUP="wheel" SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-pulseaudio}" \
     "$SCRIPTS_DIR/install-hardware-overlay.sh" "$STAGE"
+
+# Configure native PipeWire + WirePlumber audio stack on Arch Linux ARM:
+# - Disable WirePlumber raw ALSA/MIDI probers so ACP never probes sprdphone-sc2730 with
+#   >128 KiB DMA buffers (which overflows sprd-dmaengine-pcm's 128 KiB IRAM buffer).
+# - Expose a dedicated low-latency PipeWire sink on hw:0,1 (FE_ST_NORMAL_AP01) with strict
+#   8 KiB DMA bounds (disable-mmap + disable-tsched + 512x4 S16LE 48 kHz), while keeping
+#   WirePlumber's Bluetooth A2DP monitor (SBC/AAC/LDAC/aptX) fully enabled.
+if [ -x "$STAGE/usr/bin/pipewire" ] && [ -x "$STAGE/usr/bin/wireplumber" ]; then
+    echo "[build-rootfs-arch] configuring PipeWire + WirePlumber (hw:0,1 speaker + BT A2DP)..."
+    sudo install -d \
+        "$STAGE/etc/wireplumber/wireplumber.conf.d" \
+        "$STAGE/etc/pipewire/pipewire.conf.d" \
+        "$STAGE/etc/default" \
+        "$STAGE/etc/security/limits.d" \
+        "$STAGE/var/lib/systemd/linger" \
+        "$STAGE/etc/systemd/user/sockets.target.wants" \
+        "$STAGE/etc/systemd/user/pipewire.service.wants" \
+        "$STAGE/etc/systemd/system/user@1000.service.d" \
+        "$STAGE/etc/systemd/system/rgslide-mainline-esde.service.d"
+
+    sudo tee "$STAGE/etc/wireplumber/wireplumber.conf.d/50-rgslide-alsa.conf" >/dev/null <<'EOF'
+wireplumber.profiles = {
+  main = {
+    monitor.alsa = disabled
+    monitor.alsa-midi = disabled
+  }
+}
+EOF
+
+    sudo tee "$STAGE/etc/pipewire/pipewire.conf.d/10-rgslide-speaker.conf" >/dev/null <<'EOF'
+context.objects = [
+  {
+    factory = adapter
+    args = {
+      factory.name            = api.alsa.pcm.sink
+      node.name               = "rgslide_speaker"
+      node.description        = "RG Slide Speaker"
+      media.class             = "Audio/Sink"
+      api.alsa.path           = "hw:0,1"
+      api.alsa.disable-mmap   = true
+      api.alsa.disable-tsched = true
+      api.alsa.period-size    = 512
+      api.alsa.period-num     = 4
+      audio.format            = "S16LE"
+      audio.rate              = 48000
+      audio.channels          = 2
+      audio.position          = [ FL FR ]
+      priority.session        = 1000
+      priority.driver         = 1000
+      session.suspend-timeout-seconds = 3
+    }
+  }
+]
+EOF
+
+    sudo tee "$STAGE/etc/asound.conf" >/dev/null <<'EOF'
+# RG Slide Arch Linux ALSA -> PipeWire bridge
+pcm.!default {
+    type pipewire
+    hint.description "PipeWire Sound Server"
+}
+pcm.rgslide {
+    type pipewire
+    hint.description "RG Slide PipeWire Output"
+}
+ctl.!default {
+    type pipewire
+}
+EOF
+
+    sudo tee "$STAGE/etc/default/rgslide-audio" >/dev/null <<'EOF'
+export XDG_RUNTIME_DIR=/run/user/1000
+export SDL_AUDIODRIVER=pulseaudio
+export ALSOFT_DRIVERS=pulse
+EOF
+
+    sudo tee "$STAGE/etc/security/limits.d/99-rgslide-audio.conf" >/dev/null <<'EOF'
+@audio - rtprio 95
+@audio - memlock unlimited
+EOF
+
+    # Enable lingering user session for console (UID 1000) so PipeWire starts at boot
+    sudo touch "$STAGE/var/lib/systemd/linger/console"
+    sudo ln -sfn /usr/lib/systemd/user/pipewire.socket \
+        "$STAGE/etc/systemd/user/sockets.target.wants/pipewire.socket"
+    sudo ln -sfn /usr/lib/systemd/user/pipewire-pulse.socket \
+        "$STAGE/etc/systemd/user/sockets.target.wants/pipewire-pulse.socket"
+    sudo ln -sfn /usr/lib/systemd/user/wireplumber.service \
+        "$STAGE/etc/systemd/user/pipewire-session-manager.service"
+    sudo ln -sfn /usr/lib/systemd/user/wireplumber.service \
+        "$STAGE/etc/systemd/user/pipewire.service.wants/wireplumber.service"
+
+    # Mask legacy FIFO daemon on Arch (PipeWire drives hw:0,1 directly) and order boot units
+    sudo rm -f "$STAGE/etc/systemd/system/multi-user.target.wants/rgslide-mainline-audiod.service"
+    sudo ln -sfn /dev/null "$STAGE/etc/systemd/system/rgslide-mainline-audiod.service"
+
+    sudo tee "$STAGE/etc/systemd/system/user@1000.service.d/rgslide-audio.conf" >/dev/null <<'EOF'
+[Unit]
+After=rgslide-mainline-audio.service
+Wants=rgslide-mainline-audio.service
+EOF
+
+    sudo tee "$STAGE/etc/systemd/system/rgslide-mainline-esde.service.d/pipewire.conf" >/dev/null <<'EOF'
+[Unit]
+After=rgslide-mainline-audio.service user@1000.service
+Wants=rgslide-mainline-audio.service user@1000.service
+EOF
+fi
 
 # Isolate native SDL 2.32 for ES-DE & rgslide-ui on KMSDRM: Arch's sdl2-compat (SDL3)
 # breaks joystick/trigger input handling in ES-DE on KMSDRM.

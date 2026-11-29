@@ -135,7 +135,7 @@ def set_refresh(target_hz):
         if target_hz != 60 and mode60 is not None:
             drm.drmModeSetCrtc(fd, crid, fb_id.value, 0, 0, conn_arr, 1, ctypes.byref(mode60))
             try:
-                vb = bytearray(struct.pack("<IIQ", 1, 1, 0))
+                vb = bytearray(struct.pack("<IIQQ", 1, 1, 0, 0))
                 fcntl.ioctl(fd, DRM_IOCTL_WAIT_VBLANK, vb)
             except OSError:
                 pass
@@ -143,7 +143,7 @@ def set_refresh(target_hz):
         rc = drm.drmModeSetCrtc(fd, crid, fb_id.value, 0, 0, conn_arr, 1, ctypes.byref(target))
         if rc == 0:
             try:
-                vb = bytearray(struct.pack("<IIQ", 1, 1, 0))
+                vb = bytearray(struct.pack("<IIQQ", 1, 1, 0, 0))
                 fcntl.ioctl(fd, DRM_IOCTL_WAIT_VBLANK, vb)
             except OSError:
                 pass

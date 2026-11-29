@@ -6,6 +6,8 @@
 #   into a single temporary appendconfig file (avoiding RetroArch 1.20 separator issues).
 set -u
 
+[ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
+
 export HOME=/home/console
 export USER=console
 export LOGNAME=console
