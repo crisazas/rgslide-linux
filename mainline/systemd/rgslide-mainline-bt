@@ -13,8 +13,17 @@ while [ "$i" -lt 60 ] && ! grep -q '^wcn_bsp ' /proc/modules; do
 done
 grep -q '^wcn_bsp ' /proc/modules || { echo "rgslide-mainline-bt: wcn_bsp not loaded" >&2; exit 1; }
 
-grep -q '^sprdbt_tty ' /proc/modules || modprobe sprdbt_tty || exit 1
-modprobe hidp 2>/dev/null || true
+MOD="/lib/modules/$(uname -r)/extra"
+if ! grep -q '^sprdbt_tty ' /proc/modules; then
+    if [ -f "$MOD/sprdbt_tty.ko" ]; then
+        /sbin/insmod "$MOD/sprdbt_tty.ko" || exit 1
+    else
+        modprobe sprdbt_tty || exit 1
+    fi
+fi
+if ! grep -q '^hidp ' /proc/modules; then
+    [ -f "$MOD/hidp.ko" ] && /sbin/insmod "$MOD/hidp.ko" 2>/dev/null || modprobe hidp 2>/dev/null || true
+fi
 
 i=0
 while [ "$i" -lt 30 ] && [ ! -e /dev/ttyBT0 ]; do

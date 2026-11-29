@@ -84,6 +84,11 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || [
                 "$BASE_DIR/etc/ld.so.conf.d/es.conf" \
                 "$BASE_DIR/etc/profile.d/rgslide-hybris.sh" \
                 "$BASE_DIR/etc/environment.d/60-rgslide-hybris.conf" \
+                "$BASE_DIR/etc/modules-load.d/00-rgslide-dvfs.conf" \
+                "$BASE_DIR/etc/modules-load.d/rgslide-"*.conf \
+                "$BASE_DIR/etc/modprobe.d/rgslide-"*.conf \
+                "$BASE_DIR/etc/systemd/network/10-sipa-usb0.network" \
+                "$BASE_DIR/etc/systemd/system/systemd-udev-trigger.service.d" \
                 "$BASE_DIR/usr/local/lib/aarch64-linux-gnu"
         else
             echo "[build-rootfs] bootstrapping fresh Debian 13 (Trixie) arm64 into $BASE_DIR..."
@@ -136,13 +141,39 @@ trap 'sudo rm -rf "$STAGE"' EXIT
 echo "[build-rootfs] 1/6 copying cached Debian 13 base rootfs..."
 sudo cp -a "$BASE_DIR/." "$STAGE/"
 
-echo "[build-rootfs] 2/6 installing Linux $KREL modules + depmod..."
+echo "[build-rootfs] 2/6 installing Linux $KREL Stage 2 modules (explicit insmod order, no udev modalias race)..."
 sudo install -d "$STAGE/lib/modules/$KREL/extra"
-sudo cp -a "$MOD_SRC/." "$STAGE/lib/modules/$KREL/extra/"
+STAGE2_MODS=(
+    # Wireless / Bluetooth (Marlin3 SDIO)
+    wcn_bsp.ko sprd_wlan_combo.ko sprdbt_tty.ko hidp.ko
+    # Display & Mali-G57 GPU (Panfrost + DPU R6P0)
+    drm_kms_helper.ko drm_dma_helper.ko sprd-drm.ko
+    drm_shmem_helper.ko gpu-sched.ko panfrost.ko
+    # Input & Touch
+    edt-ft5x06.ko rgslide_joypad.ko
+    # Mailbox, SIPC & CM4 Sensorhub IMU
+    unisoc-mailbox.ko sprd-sipc-virt-bus.ko sprd_power_manager.ko
+    sipc-core.ko spipe.ko sprd_modem_loader.ko
+    # Internal AGDSP / VBC v4 / UMP9620 Audio
+    sprd-dma.ko audio_mem.ko agdsp_access.ko audio_sipc.ko
+    sprd_audcp_boot.ko sprd_audcp_dvfs.ko audio-dsp-dump.ko
+    audio-pipe.ko sprd_apipe.ko mcdt_hw_r2p0.ko
+    sprd-dmaengine-pcm.ko sprd-platform-pcm-routing.ko sprd-compr-2stage-dma.ko
+    snd-soc-sprd-vbc-v4.ko snd-soc-sprd-vbc-fe.ko
+    snd-soc-sprd-codec-ump9620-power.ko snd-soc-sprd-codec-ump9620-power-dev.ko
+    snd-soc-sprd-codec-ump9620.ko snd-soc-sprd-dummy-codec.ko
+    snd-soc-sprd-card.ko
+)
+for m in "${STAGE2_MODS[@]}"; do
+    [ -f "$MOD_SRC/$m" ] && sudo install -m 0644 "$MOD_SRC/$m" "$STAGE/lib/modules/$KREL/extra/$m"
+done
 if [ -f "$OUT_MAIN/panfrost-stripped.ko" ] && [ "$OUT_MAIN/panfrost-stripped.ko" -nt "$STAGE/lib/modules/$KREL/extra/panfrost.ko" ]; then
     sudo install -m 0644 "$OUT_MAIN/panfrost-stripped.ko" "$STAGE/lib/modules/$KREL/extra/panfrost.ko"
 fi
-sudo depmod -a -b "$STAGE" "$KREL" 2>/dev/null || true
+# Do NOT run depmod -a: Stage 2 services load modules in strict dependency order
+# with required module parameters (e.g. audio_mem ddr32_base, snd-soc-sprd-card dummy_on_defer=1).
+# Generating modules.alias would let systemd-udevd race-autoload them with wrong params.
+sudo rm -f "$STAGE/lib/modules/$KREL"/modules.*
 
 echo "[build-rootfs] 3/6 installing Marlin3 firmware and rgslide-bt-init..."
 if [ -d "$WIFI_FW_DIR" ]; then
