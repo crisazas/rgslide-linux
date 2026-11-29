@@ -1,56 +1,24 @@
-# tools — empaquetado de imágenes Android
+# tools — Boot Image, Flashing & On-Screen UI Utilities
 
-Herramientas para construir y desenvolver `boot.img` y `super.img` de la RG Slide.
-Todas se invocan desde la raíz del repo (`tools/…`); los artefactos van a `out/`.
+Utilities invoked from the repository root (`tools/...`), writing artifacts to `out/`.
 
-## Procedencia y versiones
+## Vendored Flashing & Image Tools
 
-| Herramienta | Origen | Versión / commit |
-|---|---|---|
-| `mkbootimg.py` | AOSP `platform/system/tools/mkbootimg` (rama `main`) | descargado 2026-11-24 |
-| `unpack_bootimg.py` | ídem | ídem |
-| `gki/generate_gki_certificate.py` | ídem, subdir `gki/` | ídem (dependencia de `mkbootimg.py`) |
-| `avbtool.py` | AOSP `platform/external/avb` (rama `main`) | se autoinforma `avbtool 1.3.0` |
-| `lpunpack` | https://github.com/unix3dgforce/lpunpack (`master`, commit `c59b8f3`) | script Python puro; se le añadió shebang |
+Exact SHA-256 checksums and pinned upstream commits are tracked in [`MANIFEST.md`](../MANIFEST.md).
 
-Los ficheros de AOSP se bajaron con `?format=TEXT` + `base64 -d` desde
-android.googlesource.com. `mkbootimg` y `unpack_bootimg` son envoltorios `sh` que
-hacen `exec python3` sobre el `.py` correspondiente.
+| Tool | Purpose |
+| :--- | :--- |
+| `flash-rgslide.sh` | Safe BROM/fastboot flasher with `--dry-run`, device/slot checks, and confirmation |
+| `mkbootimg` / `mkbootimg.py` + `gki/` | Android boot image v4 packer (used by `mainline/scripts/pack-boot.sh`) |
+| `unpack_bootimg` / `unpack_bootimg.py` | Android boot image unpacker |
+| `avbtool.py` | Android Verified Boot inspection/signing utility (`avbtool 1.3.0`) |
+| `lpunpack` | Dynamic partition (`super.img`) extractor |
+| `spd_dump` | Static x86_64 Unisoc BROM flasher (used by `mainline/scripts/brom-flash-slot-a.sh` and `flash-rgslide.sh`) |
 
-## Dependencias del sistema
+## Native Console Utilities
 
-- `device-tree-compiler` 1.7.0 (`dtc`, para DTB).
-- `android-sdk-libsparse-utils` 1:34.0.4 (`img2simg`, `simg2img`).
-- `capstone` 5.0.9 vía `pip --user` (instalado con `--break-system-packages` por PEP 668).
-
-## Invocación
-
-```
-tools/mkbootimg --kernel out/Image --ramdisk out/initramfs.cpio.gz \
-    --cmdline "console=ttyS0" --header_version 4 --pagesize 4096 -o out/boot.img
-tools/unpack_bootimg --boot_img out/boot.img --out out/unpacked
-tools/lpunpack out/super.img out/particiones          # extrae todas
-tools/lpunpack -p system_a out/super.img out/particiones
-tools/lpunpack --info out/super.img                   # metadatos en texto
-tools/avbtool.py add_hash_footer --image out/boot.img \
-    --partition_size <bytes> --partition_name boot
-tools/avbtool.py verify_image --image out/boot.img --key <clave.pem>
-```
-
-Cada herramienta acepta `--help`. `avbtool.py` se invoca con la extensión; no hay
-envoltorio para él.
-
-## Verificado (2026-11-24)
-
-- `mkbootimg --help`, `unpack_bootimg --help`, `lpunpack --help`, `avbtool.py --help`: OK.
-- Ida y vuelta real: `mkbootimg` con kernel/ramdisk falsos → `unpack_bootimg` devuelve
-  ambos ficheros idénticos byte a byte.
-- `lpunpack` extrae una partición `system_a` de un `super.img` de prueba con datos
-  correctos.
-
-## Limitaciones
-
-- `lpunpack` no implementa el selector de slot (`-S`); extrae del slot 0.
-- Compilar `lpunpack` en C no es posible ahora mismo: `libc6-dev` no está instalado y
-  choca con el `libc6` 2.43 retenido en el sistema. Por eso se usa el script Python.
-- `avbtool.py` está sin envoltorio y sin probar contra claves reales.
+| Path | Purpose |
+| :--- | :--- |
+| `rgslide-ui/` | Native SDL2 on-screen control panel and quick settings overlay (`rgslide-ui.c`, `lang.h`, `stb_truetype.h`) |
+| `es-sounds/nav.wav` | UI navigation sound effect |
+| `udev/` | Host udev rule and NetworkManager profile for the `10.55.0.2` USB gadget link |

@@ -16,7 +16,11 @@ IMG="${1:-$OUT_ROOT/boot-mainline-m0.img}"
 
 [ -f "$KERNEL_LK" ] || { echo "Error: $KERNEL_LK not found. Run mainline/scripts/build-kernel.sh first." >&2; exit 1; }
 [ -f "$INIT_SRC" ] || { echo "Error: $INIT_SRC not found." >&2; exit 1; }
-[ -f "$BUSYBOX" ] || { echo "Error: $BUSYBOX not found." >&2; exit 1; }
+if [ ! -x "$BUSYBOX" ]; then
+    echo "[mainline] $BUSYBOX not found; running fetch-sources.sh..."
+    bash "$ROOT_DIR/mainline/scripts/fetch-sources.sh"
+fi
+[ -x "$BUSYBOX" ] || { echo "Error: $BUSYBOX not found." >&2; exit 1; }
 
 STAGE="$OUT_ROOT/initramfs-m0.stage"
 rm -rf "$STAGE"

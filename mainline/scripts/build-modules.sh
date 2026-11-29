@@ -30,7 +30,7 @@ if [ ! -f /usr/include/stdio.h ]; then
     )
 fi
 
-MODS="${*:-wcn_bsp sprd_wlan_combo sprdbt_tty sprd_modem sprd_audio}"
+MODS="${*:-rgslide_joypad wcn_bsp sprd_wlan_combo sprdbt_tty sprd_modem sprd_audio}"
 AUDIO_REF_SHA="b1f59b81ec9d7d7beee4db0a2fec669c07a4d5fb"
 AUDIO_REF_DIR="$OUT_ROOT/mu300-audio-ref"
 mkdir -p "$MOD_OUT" "$MOD_BUILD"
@@ -53,7 +53,9 @@ EXTRA_SYMS=""
 for m in $MODS; do
     echo "[mainline] building out-of-tree module: $m"
     rm -rf "$MOD_BUILD/$m"
-    if [ "$m" = "sprd_audio" ]; then
+    if [ "$m" = "rgslide_joypad" ]; then
+        cp -r "$ROOT_DIR/mainline/modules/rgslide_joypad" "$MOD_BUILD/rgslide_joypad"
+    elif [ "$m" = "sprd_audio" ]; then
         if [ ! -d "$AUDIO_REF_DIR/upstream/modules/sprd_audio" ]; then
             echo "[mainline] fetching sprd_audio 6.18 port from mu300-linux@$AUDIO_REF_SHA..."
             mkdir -p "$AUDIO_REF_DIR"
@@ -77,7 +79,9 @@ for m in $MODS; do
             done
         fi
     fi
-    [ -d "$MOD_BUILD/wcn_bsp" ] || cp -r "$MU300_UPSTREAM/modules/wcn_bsp" "$MOD_BUILD/wcn_bsp"
+    if [ "$m" != "rgslide_joypad" ]; then
+        [ -d "$MOD_BUILD/wcn_bsp" ] || cp -r "$MU300_UPSTREAM/modules/wcn_bsp" "$MOD_BUILD/wcn_bsp"
+    fi
 
     # RG Slide connects Marlin3 Wi-Fi over SDIO (hw_type == SPRD_HW_SC2355_SDIO),
     # whereas mu300-linux only dispatches PCIe in sprd_wlan_probe().

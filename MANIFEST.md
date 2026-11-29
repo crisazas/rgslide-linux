@@ -32,18 +32,17 @@ EOF
 
 ## 2. External Source Repositories (`third_party/`, gitignored)
 
+See [`SOURCES.md`](SOURCES.md) for the complete pinned source table and run `./mainline/scripts/fetch-sources.sh` to populate all repositories required for Linux 6.18 LTS mainline builds.
+
 | Local directory | Upstream URL | Pinned Commit / Tag |
 |---|---|---|
-| `third_party/ES-DE` | `https://gitlab.com/es-de/emulationstation-de.git` | `v3.5.0` (`50e4b600ae533d772bae3ff880d11a09b05dbe84`) |
-| `third_party/RetroArch` | `https://github.com/libretro/RetroArch.git` | `ad4e45ca091cdbe5b6d0e3b3b3e6a61fbd6172db` (`1.22.2`) |
-| `third_party/libhybris` | `https://github.com/libhybris/libhybris.git` | `7079712` |
-| `third_party/android-headers-13` | `https://github.com/Halium/android-headers.git` | `217a38e` (`halium-13.0`) |
-| `third_party/hybris-patches-13` | `https://github.com/Halium/hybris-patches.git` | `709f929` (`halium-13.0`) |
-| `third_party/bionic-13` | `https://android.googlesource.com/platform/bionic` | `0b981d1` (`android-13.0.0_r1`+) |
+| `third_party/mu300-linux` | `https://github.com/dikeckaan/mu300-linux.git` | `833616a6c03a7c0245300c5946d98ec98b09bb94` |
+| `out/mainline/mu300-audio-ref` | `https://github.com/dikeckaan/mu300-linux.git` | `b1f59b81ec9d7d7beee4db0a2fec669c07a4d5fb` |
 | `third_party/rg-rotate-linux` | `https://github.com/beebono/rg-rotate-linux.git` | `94d2d273c20aeabec2b4c6b160e33e0c2d26dd41` |
 | `third_party/base618` | `https://github.com/thwonp/base618.git` | `a000e85cec148a09ff30fdb7c0e4fff458f1b7f1` (`v0.4`) |
 | `third_party/UnisocBypass` | `https://github.com/TheGammaSqueeze/UnisocBypass.git` | `1d046241ec2c0e96cf3c55c7e18e88e74acbe2da` |
-| `third_party/mu300-linux` | `https://github.com/dikeckaan/mu300-linux.git` | `833616a6c03a7c0245300c5946d98ec98b09bb94` |
+| `third_party/ES-DE` | `https://gitlab.com/es-de/emulationstation-de.git` | `v3.5.0` (`50e4b600ae533d772bae3ff880d11a09b05dbe84`) |
+| `third_party/RetroArch` | `https://github.com/libretro/RetroArch.git` | `ad4e45ca091cdbe5b6d0e3b3b3e6a61fbd6172db` (`1.22.2`) |
 
 ---
 

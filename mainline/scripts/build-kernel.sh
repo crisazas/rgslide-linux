@@ -22,6 +22,11 @@ DL_DIR="$OUT_ROOT/downloads"
 
 mkdir -p "$OUT_ROOT" "$SRC_ROOT" "$BUILD_DIR" "$DL_DIR"
 
+if [ ! -d "$MU300_UPSTREAM" ]; then
+    echo "[mainline] third_party/mu300-linux not found; running fetch-sources.sh..."
+    bash "$MAINLINE_DIR/scripts/fetch-sources.sh" --mu300-only
+fi
+
 # 1. Fetch and verify kernel source tarball (kernel.org signed checksums + gpgv)
 if [ ! -d "$SRC_DIR" ]; then
     BASE_URL="https://cdn.kernel.org/pub/linux/kernel/v${KV%%.*}.x"
@@ -42,6 +47,9 @@ if [ ! -d "$SRC_DIR" ]; then
 
     echo "[mainline] verifying kernel.org signatures for linux-$KV"
     bash "$MU300_UPSTREAM/verify-kernel-src.sh" "$WORK_DL" "$KV"
+    for f in "linux-$KV.tar.xz" "linux-$KV.tar.sign" "sha256sums.asc"; do
+        [ -L "$WORK_DL/$f" ] || cp -f "$WORK_DL/$f" "$DL_DIR/$f"
+    done
 
     echo "[mainline] extracting linux-$KV.tar.xz"
     tar -xJf "$WORK_DL/linux-$KV.tar.xz" -C "$WORK_DL"

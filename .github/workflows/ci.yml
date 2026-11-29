@@ -2,19 +2,21 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, mainline]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   lint-and-verify:
+    name: Lint, Checksums & Script Verification
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check required legal and manifest files
+      - name: Check required legal, manifest, and source files
         run: |
-          for f in LICENSE NOTICE THIRD-PARTY.md MANIFEST.md CONTRIBUTING.md README.md README.es.md tools/flash-rgslide.sh; do
+          for f in LICENSE NOTICE THIRD-PARTY.md MANIFEST.md SOURCES.md CONTRIBUTING.md README.md tools/flash-rgslide.sh mainline/scripts/fetch-sources.sh; do
             test -s "$f" || { echo "Missing required file: $f"; exit 1; }
           done
 
@@ -29,21 +31,35 @@ jobs:
           5740b3815b6d16f4d6ab37d101544c12feb5f751069c98cafd0adca010be721b  tools/spd_dump
           EOF
 
-      - name: Compile-check Python scripts
-        run: python3 -m compileall -q scripts tools initramfs
+      - name: Compile-check Python scripts (including extensionless systemd daemons)
+        run: |
+          python3 -m compileall -q scripts tools mainline
+          for f in mainline/systemd/*; do
+            [ -f "$f" ] || continue
+            if head -n1 "$f" | grep -q 'python3'; then
+              python3 -m py_compile "$f"
+            fi
+          done
 
       - name: Syntax-check shell scripts
         run: |
-          bash -n tools/flash-rgslide.sh
+          bash -n tools/flash-rgslide.sh mainline/scripts/*.sh
+          sh -n mainline/initramfs/init
           for s in scripts/*.sh; do
             sh -n "$s"
+          done
+          for f in mainline/systemd/*; do
+            [ -f "$f" ] || continue
+            case "$(head -n1 "$f")" in
+              *bash*) bash -n "$f" ;;
+              *sh*) sh -n "$f" ;;
+            esac
           done
 
       - name: Smoke-test flash-rgslide.sh --dry-run
         run: |
           TMP="$(mktemp -d)"
           trap 'rm -rf "$TMP"' EXIT
-          touch "$TMP/boot.img" "$TMP/misc.img" "$TMP/userdata.ext4" "$TMP/fdl1-dl.bin" "$TMP/fdl2-dl.bin"
           printf 'ANDROID!' > "$TMP/boot.img"
           printf 'dummy' > "$TMP/misc.img"
           printf 'dummy' > "$TMP/userdata.ext4"
@@ -51,3 +67,41 @@ jobs:
           printf 'dummy' > "$TMP/fdl2-dl.bin"
           bash tools/flash-rgslide.sh --dir "$TMP" --dry-run
           bash tools/flash-rgslide.sh --mode fastboot --slot a --dir "$TMP" --dry-run
+
+  build-mainline-kernel:
+    name: Build Linux 6.18.60 arm64 + rgslide_joypad.ko + boot.img
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compile toolchain and packaging dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev \
+            lz4 cpio xz-utils gpgv curl git patch python3
+
+      - name: Cache verified kernel.org source tarball
+        uses: actions/cache@v4
+        with:
+          path: out/mainline/downloads
+          key: linux-6.18.60-kernelorg-v1
+
+      - name: Fetch pinned external sources (mu300-linux + arm64 busybox)
+        run: ./mainline/scripts/fetch-sources.sh
+
+      - name: Cross-compile Linux 6.18.60 arm64 Image + Image.lk
+        run: ./mainline/scripts/build-kernel.sh
+
+      - name: Build out-of-tree rgslide_joypad.ko module
+        run: ./mainline/scripts/build-modules.sh rgslide_joypad
+
+      - name: Pack and verify Android boot v4 image
+        run: |
+          ./mainline/scripts/pack-boot.sh
+          test -s out/mainline/boot-mainline-m0.img
+          python3 tools/unpack_bootimg.py --boot_img out/mainline/boot-mainline-m0.img --out out/mainline/ci-unpacked
+          cmp -s out/mainline/Image.lk out/mainline/ci-unpacked/kernel
+          cmp -s out/mainline/initramfs-m0.cpio.lz4 out/mainline/ci-unpacked/ramdisk
+          echo "Verified boot-mainline-m0.img round-trip unpack cleanly."
