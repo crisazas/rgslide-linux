@@ -5,6 +5,7 @@ After=rgslide-mainline-modules.service
 
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 ExecStart=/usr/local/sbin/rgslide-mainline-brightness restore
 
 [Install]

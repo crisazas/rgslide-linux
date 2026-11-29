@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""rgslide-mainline-hotkeyd: Hardware volume + in-game Control Panel hotkey daemon.
+"""rgslide-mainline-hotkeyd: Hardware volume + in-game hotkey daemon.
 
 Reads evdev events without EVIOCGRAB from:
   1) gpio-keys: KEY_VOLUMEDOWN (114) / KEY_VOLUMEUP (115) -> rgslide-mainline-volume
      (always active across ES-DE, Control Panel, RetroArch, and PortMaster).
-  2) retrogame_joypad: COMBO from /etc/rgslide/hotkey.conf (default Select+Home,
-     evdev 314+68 held 200 ms) -> writes /run/rgslide/settings-request while
-     /run/rgslide/session == "game" so hotkey-launch.py saves state and opens
-     the RG Slide Control Panel.
+  2) retrogame_joypad:
+     - COMBO (default Select+Home = 314,68 held 200 ms) -> writes
+       /run/rgslide/settings-request while /run/rgslide/session == "game" so
+       hotkey-launch.py saves state and opens the RG Slide Control Panel.
+     - EXIT_COMBO (default Start+Back = 315,158 held 150 ms) -> writes
+       /run/rgslide/exit-request while /run/rgslide/session == "game" so
+       hotkey-launch.py auto-saves state and returns directly to ES-DE.
 """
 import fcntl
 import os
+import pwd
 import re
 import select
 import signal
@@ -43,8 +47,18 @@ def log(*args):
     print("rgslide-mainline-hotkeyd:", *args, file=sys.stderr, flush=True)
 
 
+def parse_combo(raw, fallback):
+    s = {int(x) for x in raw.split(",") if x.strip().isdigit()}
+    return s if len(s) >= 2 else fallback
+
+
 def load_conf():
-    cfg = {"COMBO": "314,68", "HOLD_MS": "200"}
+    cfg = {
+        "COMBO": "314,68",
+        "HOLD_MS": "200",
+        "EXIT_COMBO": "315,158",
+        "EXIT_HOLD_MS": "150",
+    }
     try:
         for line in open(CONF_PATH):
             line = line.split("#", 1)[0].strip()
@@ -53,10 +67,19 @@ def load_conf():
                 cfg[m.group(1)] = m.group(2).strip("\"'")
     except OSError:
         pass
-    combo = {int(x) for x in cfg["COMBO"].split(",") if x.strip().isdigit()}
-    if not combo:
-        combo = {314, 68}
-    return combo, max(50, int(cfg.get("HOLD_MS", "200")))
+    panel_combo = parse_combo(cfg["COMBO"], {314, 68})
+    panel_ms = max(50, int(cfg.get("HOLD_MS", "200")))
+    exit_combo = parse_combo(cfg["EXIT_COMBO"], {315, 158})
+    exit_ms = max(50, int(cfg.get("EXIT_HOLD_MS", "150")))
+    return (panel_combo, panel_ms), (exit_combo, exit_ms)
+
+
+def console_ids():
+    try:
+        pw = pwd.getpwnam("console")
+        return pw.pw_uid, pw.pw_gid
+    except KeyError:
+        return 1000, 1000
 
 
 def find_dev(name):
@@ -88,20 +111,25 @@ def session():
         return ""
 
 
-def fire_panel(combo):
+def write_flag(filename, label, combo):
     if session() != "game":
         return
-    req = os.path.join(RUN_DIR, "settings-request")
-    tmp = req + ".tmp"
+    dst = os.path.join(RUN_DIR, filename)
+    tmp = dst + ".tmp"
+    uid, gid = console_ids()
     try:
         os.makedirs(RUN_DIR, exist_ok=True)
         with open(tmp, "w") as f:
             f.write(f"{int(time.time())}\n")
         os.chmod(tmp, 0o666)
-        os.replace(tmp, req)
-        log("combo", sorted(combo), "-> settings-request")
+        try:
+            os.chown(tmp, uid, gid)
+        except OSError:
+            pass
+        os.replace(tmp, dst)
+        log(label, sorted(combo), "->", filename)
     except OSError as e:
-        log("failed writing settings-request:", e)
+        log(f"failed writing {filename}:", e)
 
 
 def adjust_volume(direction):
@@ -113,14 +141,53 @@ def adjust_volume(direction):
     )
 
 
+class ComboTracker:
+    def __init__(self, name, combo, hold_ms, flag_file):
+        self.name = name
+        self.combo = set(combo)
+        self.hold_s = hold_ms / 1000.0
+        self.flag_file = flag_file
+        self.since = None
+        self.fired = False
+
+    def reset(self):
+        self.since = None
+        self.fired = False
+
+    def update(self, down_set, now):
+        if self.combo.issubset(down_set):
+            if self.since is None:
+                self.since = now
+                self.fired = False
+        else:
+            self.since = None
+            self.fired = False
+
+    def remaining(self, now):
+        if self.since is not None and not self.fired:
+            return max(0.0, self.since + self.hold_s - now)
+        return None
+
+    def check_fire(self, now):
+        if self.since is not None and not self.fired and (now - self.since) >= self.hold_s:
+            self.fired = True
+            write_flag(self.flag_file, self.name, self.combo)
+
+
 def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
-    combo, hold_ms = load_conf()
+    (panel_combo, panel_ms), (exit_combo, exit_ms) = load_conf()
+    trackers = [
+        ComboTracker("panel", panel_combo, panel_ms, "settings-request"),
+        ComboTracker("exit", exit_combo, exit_ms, "exit-request"),
+    ]
+    watched_codes = panel_combo | exit_combo
+
     os.makedirs(RUN_DIR, exist_ok=True)
     try:
-        os.chmod(RUN_DIR, 0o1777)
+        os.chmod(RUN_DIR, 0o0777)
     except OSError:
         pass
 
@@ -135,8 +202,6 @@ def main():
     kfd = None
     pfd = None
     down = set()
-    since = None
-    fired = False
     last_scan = 0.0
 
     try:
@@ -157,10 +222,14 @@ def main():
                     if pp:
                         try:
                             pfd = os.open(pp, os.O_RDONLY | os.O_NONBLOCK)
-                            down = held_keys(pfd) & combo
-                            since = now if down == combo else None
-                            fired = False
-                            log("watching joypad:", pp, "combo:", sorted(combo), f"hold={hold_ms}ms")
+                            down = held_keys(pfd) & watched_codes
+                            for t in trackers:
+                                t.update(down, now)
+                            log(
+                                "watching joypad:", pp,
+                                f"panel={sorted(panel_combo)}({panel_ms}ms)",
+                                f"exit={sorted(exit_combo)}({exit_ms}ms)",
+                            )
                         except OSError:
                             pfd = None
 
@@ -170,8 +239,11 @@ def main():
                 continue
 
             timeout = 0.5
-            if since is not None and not fired:
-                timeout = min(timeout, max(0.0, since + hold_ms / 1000.0 - time.monotonic()))
+            now = time.monotonic()
+            for t in trackers:
+                rem = t.remaining(now)
+                if rem is not None and rem < timeout:
+                    timeout = rem
 
             r, _, _ = select.select(fds, [], [], timeout)
             for rfd in r:
@@ -191,10 +263,11 @@ def main():
                     elif rfd == pfd:
                         pfd = None
                         down.clear()
-                        since = None
-                        fired = False
+                        for t in trackers:
+                            t.reset()
                     continue
 
+                ev_now = time.monotonic()
                 for off in range(0, len(data) - EVSZ + 1, EVSZ):
                     _s, _u, etype, code, val = struct.unpack_from(EVFMT, data, off)
                     if etype != EV_KEY:
@@ -203,23 +276,18 @@ def main():
                         if val in (1, 2):
                             adjust_volume(VOL_KEYS[code])
                         continue
-                    if rfd != pfd or val == 2 or code not in combo:
+                    if rfd != pfd or val == 2 or code not in watched_codes:
                         continue
                     if val:
                         down.add(code)
                     else:
                         down.discard(code)
-                    if down == combo:
-                        if since is None:
-                            since = time.monotonic()
-                            fired = False
-                    else:
-                        since = None
-                        fired = False
+                    for t in trackers:
+                        t.update(down, ev_now)
 
-            if since is not None and not fired and (time.monotonic() - since) >= hold_ms / 1000.0:
-                fired = True
-                fire_panel(combo)
+            now = time.monotonic()
+            for t in trackers:
+                t.check_fire(now)
     finally:
         for f in (kfd, pfd):
             if f is not None:

@@ -82,10 +82,12 @@ install_into_dir() {
     ln -sf "/etc/systemd/system/rgslide-clock-save.timer" "$SYS/timers.target.wants/rgslide-clock-save.timer"
 
     # Mask kernel deep-sleep/hibernate targets (instant standby is handled by rgslide-mainline-sleepd)
+    # and binfmt_misc (kernel 6.18 does not enable CONFIG_BINFMT_MISC).
     for unit in \
         sleep.target suspend.target hibernate.target hybrid-sleep.target \
         systemd-suspend.service systemd-hibernate.service \
-        systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service; do
+        systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service \
+        proc-sys-fs-binfmt_misc.mount systemd-binfmt.service; do
         ln -sfn /dev/null "$SYS/$unit"
     done
 
