@@ -242,7 +242,21 @@ fi
 # Populate console user directories (ES-DE, settings, RetroArch, SDL GameControllerDB)
 HDIR="$STAGE/home/console"
 sudo install -d "$HDIR/ROMs/settings" "$HDIR/ROMs/ports" \
-    "$HDIR/ES-DE/custom_systems" "$HDIR/.config/retroarch" "$HDIR/.config/SDL-GameControllerDB"
+    "$HDIR/ROMs/nes" "$HDIR/ROMs/snes" "$HDIR/ROMs/gb" "$HDIR/ROMs/gbc" \
+    "$HDIR/ROMs/gba" "$HDIR/ROMs/nds" "$HDIR/ROMs/megadrive" "$HDIR/ROMs/psx" \
+    "$HDIR/ROMs/psp" "$HDIR/ROMs/n64" "$HDIR/ROMs/dreamcast" "$HDIR/ROMs/arcade" \
+    "$HDIR/ES-DE/custom_systems" "$HDIR/ES-DE/settings" \
+    "$HDIR/.config/retroarch" "$HDIR/.config/SDL-GameControllerDB"
+
+# Pre-configure ES-DE so it skips the first-run wizard and lands directly on RG Slide Settings
+sudo tee "$HDIR/ES-DE/settings/es_settings.xml" >/dev/null <<'XML'
+<?xml version="1.0"?>
+<string name="ApplicationUpdaterFrequency" value="never" />
+<string name="ROMDirectory" value="/home/console/ROMs" />
+<string name="StartupSystem" value="settings" />
+<bool name="ShowHelpPrompts" value="true" />
+<bool name="ScreenSaverControls" value="false" />
+XML
 sudo cp -a "$STAGE/usr/share/rgslide/settings/"*.sh "$HDIR/ROMs/settings/"
 sudo chmod 0755 "$HDIR/ROMs/settings/"*.sh
 sudo cp -a "$STAGE/usr/share/rgslide/ports/rgslide-gamecontrollerdb.txt" \

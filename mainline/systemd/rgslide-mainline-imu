@@ -104,7 +104,7 @@ def ensure_modules():
         return
     krel = os.uname().release
     extra = f"/lib/modules/{krel}/extra"
-    for mod in ("spipe.ko", "sprd_modem_loader.ko"):
+    for mod in ("unisoc-mailbox.ko", "sprd-sipc-virt-bus.ko", "sprd_power_manager.ko", "sipc-core.ko", "spipe.ko", "sprd_modem_loader.ko"):
         path = os.path.join(extra, mod)
         if os.path.exists(path):
             subprocess.run(["insmod", path], check=False, stderr=subprocess.DEVNULL)

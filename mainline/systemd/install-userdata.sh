@@ -85,7 +85,11 @@ install_into_dir() {
 ConditionPathExists=/sys/class/bluetooth/hci0
 EOF
 
-    # USB gadget network
+    # Disable Debian's default D-Bus wpa_supplicant.service so it does not fight
+    # rgslide-mainline-wpa.service over wlan0 (cycling MARLIN_WIFI while BT is active).
+    rm -f "$WANTS/wpa_supplicant.service" "$SYS/dbus-fi.w1.wpa_supplicant1.service"
+
+    # USB gadget network & Wi-Fi DHCP
     install -m 0644 "$HERE/20-usb0.network" "$NET/20-usb0.network"
 
     # Console UI overlay (rgslide-ctl, menus, settings launchers, translations, autoconfig)

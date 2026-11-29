@@ -42,12 +42,44 @@ make -C "$SRC_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
     exit 1
 }
 
+if [ "$#" -eq 0 ]; then
+    echo "[mainline] building targeted in-tree (=m) modules (panfrost, sprd-drm, edt-ft5x06, DRM helpers)..."
+    make -C "$SRC_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+        "${HOST_MAKE_ARGS[@]}" -j"$(nproc)" \
+        drivers/gpu/drm/drm_kms_helper.ko \
+        drivers/gpu/drm/drm_dma_helper.ko \
+        drivers/gpu/drm/drm_shmem_helper.ko \
+        drivers/gpu/drm/scheduler/gpu-sched.ko \
+        drivers/gpu/drm/panfrost/panfrost.ko \
+        drivers/gpu/drm/sprd/sprd-drm.ko \
+        drivers/input/touchscreen/edt-ft5x06.ko >> "$BUILD_DIR/modules.log" 2>&1 || {
+        tail -n 40 "$BUILD_DIR/modules.log" >&2
+        exit 1
+    }
+fi
+
 if [ ! -f "$BUILD_DIR/Module.symvers" ] && [ -f "$BUILD_DIR/vmlinux.symvers" ]; then
     cp "$BUILD_DIR/vmlinux.symvers" "$BUILD_DIR/Module.symvers"
 fi
 
 KREL="$(cat "$BUILD_DIR/include/config/kernel.release")"
 mkdir -p "$MOD_OUT/$KREL/extra"
+
+if [ "$#" -eq 0 ]; then
+    for ko in \
+        "$BUILD_DIR/drivers/gpu/drm/drm_kms_helper.ko" \
+        "$BUILD_DIR/drivers/gpu/drm/drm_dma_helper.ko" \
+        "$BUILD_DIR/drivers/gpu/drm/drm_shmem_helper.ko" \
+        "$BUILD_DIR/drivers/gpu/drm/scheduler/gpu-sched.ko" \
+        "$BUILD_DIR/drivers/gpu/drm/panfrost/panfrost.ko" \
+        "$BUILD_DIR/drivers/gpu/drm/sprd/sprd-drm.ko" \
+        "$BUILD_DIR/drivers/input/touchscreen/edt-ft5x06.ko"; do
+        if [ -f "$ko" ]; then
+            cp "$ko" "$MOD_OUT/$KREL/extra/"
+            aarch64-linux-gnu-strip --strip-debug "$MOD_OUT/$KREL/extra/$(basename "$ko")"
+        fi
+    done
+fi
 
 EXTRA_SYMS=""
 for m in $MODS; do
