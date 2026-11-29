@@ -1,9 +1,9 @@
 # rgslide-linux: Mainline Linux 6.18 LTS for Anbernic Unisoc T820 Handhelds
 
-> **Branch Policy:** `main` runs **Linux 6.18 LTS (`6.18.60`) + Debian 13 (Trixie) arm64 + native Mesa Panfrost + DRM/KMS** (zero `libhybris`, zero Android userspace services).
+> **Branch Policy:** `main` runs **Linux 6.18 LTS (`6.18.60`) + native Mesa Panfrost + DRM/KMS** with two supported `aarch64` userlands sharing the exact same mainline kernel and hardware layer: **Debian 13 (Trixie)** and **Arch Linux ARM** (with native **PipeWire + WirePlumber** audio and optional **Droidloom** Android 17 Wayland app support — zero `libhybris`).
 > The archived Stage 1 (`v0.9.2`, stock `5.4.233` kernel + `libhybris` + PanVK) tree and prebuilt BROM release instructions are preserved on the [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4) branch.
 
-Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld gaming consoles, replacing Android with a **mainline Linux 6.18 LTS kernel**, open-source **Mesa Panfrost** GPU acceleration (Mali-G57 at 680 MHz), native DRM/KMS 60/120 Hz display switching, EmulationStation Desktop Edition (ES-DE), RetroArch (147 official Libretro cores), PortMaster (native KMS & Weston/XWayland Panfrost), low-latency ALSA audio, active-cooling PWM fan control, Wi-Fi, Bluetooth 5.0 (including external BT/USB gamepads), USB-C OTG Host mode, touchscreen, IMU, native `FF_RUMBLE` vibration, and physical Hall-effect controls.
+Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld gaming consoles, replacing stock Android with a **mainline Linux 6.18 LTS kernel**, open-source **Mesa Panfrost** GPU acceleration (Mali-G57 at 680 MHz), native DRM/KMS 60/120 Hz display switching, EmulationStation Desktop Edition (ES-DE), RetroArch (147 official Libretro cores), PortMaster (native KMS & Weston/XWayland Panfrost), low-latency ALSA / **PipeWire + WirePlumber** audio (internal speaker + Bluetooth A2DP), optional **Droidloom (Android 17)** native Wayland windows over Mali-G57 Panfrost at 120 Hz, active-cooling PWM fan control, Wi-Fi, Bluetooth 5.0 (including external BT/USB gamepads), USB-C OTG Host mode, touchscreen, IMU, native `FF_RUMBLE` vibration, and physical Hall-effect controls.
 
 ---
 
@@ -21,9 +21,10 @@ Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld
 
 ```text
 +-------------------------------------------------------------------+
-| ES-DE (120 FPS) | RetroArch (147 cores) | PortMaster | rgslide-ui |
+| ES-DE (120 FPS) | RetroArch (147 cores) | PortMaster | Droidloom  |
 +-------------------------------------------------------------------+
-|  Debian 13 (Trixie) arm64: SDL2, Mesa 25.0.7 Panfrost, Weston/ALSA|
+| Debian 13 arm64 (Mesa 25 / ALSA)  OR  Arch Linux ARM (Mesa 26 /   |
+| PipeWire + WirePlumber / labwc Wayland / optional Android 17)     |
 +-------------------------------------------------------------------+
 |               Mainline Linux 6.18 LTS (6.18.60)                   |
 |  sprd-drm (DPU R6P0) | panfrost (Mali-G57 680 MHz) | ufs-sprd     |
@@ -33,7 +34,7 @@ Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld
 +-------------------------------------------------------------------+
 ```
 
-No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker64` binder services are used anywhere in this stack.
+No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no stock vendor `linker64` blobs are used anywhere in this stack.
 
 ---
 
@@ -65,11 +66,16 @@ No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker6
   - **Bluetooth 5.0 (`hci0` + `hidp` + `uhid` + `bluetoothd`):** Patched SDIO `sprdbt_tty` (`0001-sprdbt-tty-sdio-transport.patch`, SDIO channels 3/17 + 4-byte `bus_puh_t` header) + `rgslide-bt-init` + native `btattach -P h4` via `rgslide-mainline-bt.service` + `UserspaceHID=true` / `ClassicBondedOnly=false` for seamless controller pairing.
   - USB Gadget ECM (`10.55.0.2/24` + SSH) and ACM serial console (`/dev/ttyACM0`).
 
+* **Arch Linux ARM (`aarch64`), PipeWire & Droidloom (Android 17 Wayland):**
+  - Modular multi-distro rootfs support ([`install-hardware-overlay.sh`](mainline/scripts/install-hardware-overlay.sh), [`build-rootfs-arch.sh`](mainline/scripts/build-rootfs-arch.sh)) sharing the exact same Linux 6.18.60 kernel, Stage 2 modules, firmware, ES-DE, RetroArch (Mesa 26 Panfrost), `rgslide-ui`, and PortMaster overlay as Debian 13.
+  - Native **PipeWire + WirePlumber** audio on Arch Linux ARM with a static low-latency 8 KiB DMA sink on `hw:0,1` (avoiding `sprd-dmaengine-pcm`'s 128 KiB IRAM limit) and Bluetooth A2DP sink routing (`rgslide-mainline-volume` drives `wpctl`).
+  - Optional **Droidloom (Android 17)** native Wayland container (`WITH_DROIDLOOM=1`, no GApps by default) running over Mali-G57 Panfrost (`drm_dma_heap` + [`0011-drm-panfrost-enable-syncobj-timeline.patch`](mainline/patches/common/0011-drm-panfrost-enable-syncobj-timeline.patch) + `CONFIG_EROFS_FS` + `CONFIG_DMABUF_HEAPS_SYSTEM`), borderless fullscreen `labwc` at **120 Hz** (`wlr-randr`), native **280 DPI**, PipeWire audio, `retrogame_joypad` input, shared `/sdcard/ROMs` + `/sdcard/LinuxDownloads` storage, dedicated ES-DE **Android** section (`rgslide-droidloom`), Wayland loading splash (`droidloom-splash.py`), in-app **`Select + Home`** Control Panel & **`Start + Back`** clean shutdown (0 residual Android processes when returning to ES-DE), and automatic APK staging (`~/ROMs/android/apks/`).
+
 ### Known Limitations & Pending Roadmap
 
 * **Vulkan Support via PanVK (Pending):** Graphics acceleration currently provides OpenGL 3.1 and OpenGL ES 3.1 via Mesa Panfrost. Vulkan support on Mali-G57 (Valhall v9) depends on upstream Mesa's `panvk` Valhall backend, which is under active upstream development and not yet enabled in stock Debian 13 Mesa packages. Tracking, testing, and integrating upstream PanVK Valhall developments is planned to enable native Vulkan.
 * **USB-C DisplayPort / HDMI Alt-Mode (Pending):** Port the proprietary Unisoc 5.4 **DPTX (`sprd,dptx`) + USB31-DP PHY** stack to Linux 6.18 DRM/bridge for external USB-C video output (USB-C Host OTG data/peripherals already work).
-* **PipeWire Audio Stack (Pending):** Migrate or offer **PipeWire** (on top of the native `sprd_audio` ALSA PCM) for modern audio routing, Bluetooth A2DP sink switching, and simultaneous multi-app mixing.
+* **90 Hz Control Panel Preset (Pending):** `rgslide-mainline-refresh` and `rgslide-droidloom` already support 60/90/120 Hz; exposing the 90 Hz option directly in `panel.menu` is queued next.
 * **Hardware Video Decoder (VPU) (Pending):** Hardware decode worked on [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4) (stock `vpu.ko`/`jpg.ko` + vendor OMX decoders via `libhybris`) but was lost when moving to mainline. No upstream V4L2 driver exists for the Unisoc T820 VSP, so video playback and libretro cores currently decode in software. Restoring it means either porting the vendor VSP driver to 6.18 with a V4L2 stateless frontend, or reintroducing `libhybris` for the decoder only (which this project avoids).
 * **RG406H / RG476H Profiles:** Carried over from `legacy-5.4` and untested on Linux 6.18.
 
@@ -121,17 +127,27 @@ Compiles `rgslide_joypad.ko`, `wcn_bsp`, `sprd_wlan_combo`, `sprdbt_tty`, `sprd_
 
 Produces `out/mainline/boot-mainline-m0.img` with the minimal `mainline/initramfs/` LZ4-legacy ramdisk.
 
-### 5. Build Standalone Debian 13 Rootfs & BROM Release Archive
+### 5. Build Standalone Rootfs & BROM Release Archive (Debian 13 or Arch Linux ARM)
 
 ```bash
+# Debian 13 (Trixie) arm64 (default):
 ./mainline/scripts/build-rootfs.sh
 ./mainline/scripts/build-release.sh v1.0.0-rc1
+
+# Arch Linux ARM aarch64 + PipeWire:
+./mainline/scripts/build-rootfs.sh arch
+DISTRO=arch ./mainline/scripts/build-release.sh v1.0.0-rc1
+
+# Arch Linux ARM aarch64 + PipeWire + Droidloom (Android 17, no GApps):
+WITH_DROIDLOOM=1 ./mainline/scripts/build-rootfs.sh arch
+DISTRO=arch WITH_DROIDLOOM=1 ./mainline/scripts/build-release.sh v1.0.0-rc1
 ```
 
 Or rebuild the boot image, rootfs, and BROM `.tar.zst` archive (Slot B `boot.img`, `misc.img`, `userdata.ext4`, FDL loaders, `flash.sh`, and `SHA256SUMS`) in a single command after any kernel, module, or daemon change:
 
 ```bash
 ./mainline/scripts/build-release.sh --all v1.0.0-rc1
+DISTRO=arch WITH_DROIDLOOM=1 ./mainline/scripts/build-release.sh --all v1.0.0-rc1
 ```
 
 ---

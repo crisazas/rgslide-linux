@@ -50,8 +50,8 @@ ARCH_PKGS="base systemd systemd-sysvcompat sudo openssh e2fsprogs kmod \
   openal libvorbis libmodplug opusfile libtheora noto-fonts ttf-dejavu \
   libinih ffmpeg freetype2 harfbuzz icu retroarch squashfuse fuse3 weston \
   xorg-xwayland"
-DROIDLOOM_PKGS="labwc seatd wayland-utils grim thunar adwaita-icon-theme \
-  hicolor-icon-theme android-tools droidloom-runtime droidloom-image"
+DROIDLOOM_PKGS="labwc seatd wayland-utils wlr-randr grim thunar adwaita-icon-theme \
+  hicolor-icon-theme python-gobject android-tools droidloom-runtime droidloom-image"
 if [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
     DROIDLOOM_PKGS="$DROIDLOOM_PKGS droidloom-gapps"
 fi
@@ -396,11 +396,15 @@ EOF
 Environment=DROIDLOOM_MODE=mobile
 EOF
 
-    # First-boot hardware setup: generates /etc/droidloom/cell.json on real RG Slide hardware
-    # and switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system).
+    # First-boot hardware setup: generates /etc/droidloom/cell.json on real RG Slide hardware,
+    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), and mounts
+    # host /home/console/ROMs and /home/console/Downloads into Android shared storage.
     sudo tee "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot" >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
+mkdir -p /home/console/ROMs/android/apks/installed /home/console/ROMs/android/apks/failed /home/console/Downloads
+chown -R 1000:1000 /home/console/ROMs /home/console/Downloads
+chmod 2775 /home/console/ROMs /home/console/Downloads
 if [ -f /etc/droidloom/cell.json ]; then
     exit 0
 fi
@@ -412,7 +416,18 @@ fi
     --data-home /home/console/.local/share \
     --state-home /home/console/.local/state
 if [ -f /etc/droidloom/cell.json ]; then
-    sed -i 's/"graphics_backend": "drm"/"graphics_backend": "drm_dma_heap"/' /etc/droidloom/cell.json
+    python3 - <<'PY'
+import json
+p = "/etc/droidloom/cell.json"
+d = json.load(open(p))
+if d.get("graphics_backend") == "drm":
+    d["graphics_backend"] = "drm_dma_heap"
+d["shared_storage_directories"] = [
+    {"source": "/home/console/ROMs", "android_name": "ROMs", "host_gid": 1000},
+    {"source": "/home/console/Downloads", "android_name": "LinuxDownloads", "host_gid": 1000},
+]
+json.dump(d, open(p, "w"), indent=2)
+PY
 fi
 EOF
     sudo chmod 0755 "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot"
@@ -532,10 +547,6 @@ EOF
 #!/bin/sh
 exec /usr/local/bin/rgslide-droidloom sync --boot
 EOF
-    sudo tee "$HDIR/ROMs/android/04 File Manager (Touch).sh" >/dev/null <<'EOF'
-#!/bin/sh
-exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs/android/apks
-EOF
     sudo tee "$HDIR/ROMs/settings/07 Gestor de archivos.sh" >/dev/null <<'EOF'
 #!/bin/sh
 exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs
@@ -545,12 +556,24 @@ EOF
         "$HDIR/ROMs/android/01 Android Files.sh" \
         "$HDIR/ROMs/android/02 Install APKs.sh" \
         "$HDIR/ROMs/android/03 Sync Android Apps.sh" \
-        "$HDIR/ROMs/android/04 File Manager (Touch).sh" \
         "$HDIR/ROMs/settings/07 Gestor de archivos.sh"
+    # Pre-stage open-source Material Files (GPLv3) APK into ~/ROMs/android/apks/ if cached or downloadable
+    MF_APK="$DL_DIR/MaterialFiles-v1.7.5.apk"
+    if [ ! -s "$MF_APK" ] && command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 2 --connect-timeout 10 -o "${MF_APK}.part" \
+            https://github.com/zhanghai/MaterialFiles/releases/download/v1.7.5/app-release-fdroid.apk 2>/dev/null \
+            && mv -f "${MF_APK}.part" "$MF_APK" || rm -f "${MF_APK}.part"
+    fi
+    if [ -s "$MF_APK" ]; then
+        sudo cp -f "$MF_APK" "$HDIR/ROMs/android/apks/MaterialFiles-v1.7.5.apk"
+    fi
+
+    sudo install -d "$HDIR/Downloads"
+    sudo chmod 2775 "$HDIR/ROMs" "$HDIR/Downloads"
     sudo chown -R 1000:1000 \
         "$HDIR/.config/labwc" "$HDIR/.config/droidloom" "$HDIR/.config/gtk-3.0" \
         "$HDIR/.config/xfce4" "$HDIR/.config/Thunar" \
-        "$HDIR/ROMs/android" "$HDIR/ROMs/settings/07 Gestor de archivos.sh"
+        "$HDIR/ROMs/android" "$HDIR/Downloads" "$HDIR/ROMs/settings/07 Gestor de archivos.sh"
 fi
 
 # Isolate native SDL 2.32 for ES-DE & rgslide-ui on KMSDRM: Arch's sdl2-compat (SDL3)

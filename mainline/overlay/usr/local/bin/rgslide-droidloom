@@ -1,25 +1,21 @@
 #!/usr/bin/env bash
-# Native Droidloom (Android 17) & Wayland touch File Manager launcher for
-# Anbernic RG Slide on mainline Linux 6.18 LTS + Arch Linux ARM + Mesa Panfrost.
+# Native Droidloom (Android 17) & Wayland session launcher for Anbernic RG Slide
+# on mainline Linux 6.18 LTS + Arch Linux ARM + Mesa Panfrost.
 #
-# Subcommands:
-#   launch <package> [--component <component>] [--activity <activity>]
-#       Starts labwc (borderless 1280x960 on /dev/dri/card1 + Panfrost),
-#       boots droidloom.service, launches the requested Android package,
-#       and returns cleanly to ES-DE on Start+Back (/run/rgslide/exit-request)
-#       or when labwc exits.
-#   sync [--boot]
-#       Refreshes ~/ROMs/android/*.sh shortcuts for ES-DE from Droidloom.
-#   install-apks
-#       Safely installs all *.apk files in ~/ROMs/android/apks/ via
-#       droidloomctl install, archiving installed APKs under apks/installed/
-#       and refreshing ES-DE shortcuts.
-#   install-apk <file.apk>
-#       Installs a single APK file into Droidloom and refreshes ES-DE shortcuts.
-#   filemanager [directory]
-#       Launches Thunar (touch-friendly GTK3 Wayland) fullscreen inside labwc
-#       and returns cleanly to ES-DE when closed or on Start+Back.
+# Features:
+#   - Borderless fullscreen labwc (1280x960) on /dev/dri/card1 + Panfrost.
+#   - Native Wayland loading/status splash (droidloom-splash.py) while Android
+#     boots, installs APKs, or syncs shortcuts.
+#   - Full RG Slide hardware hotkeys via rgslide-mainline-hotkeyd:
+#       * Select + Home -> opens RG Slide Control Panel over Wayland on top of
+#         the running Android app (B resumes Android; "Close game" exits to ES-DE).
+#       * Start + Back  -> cleanly stops Android and returns to ES-DE at 120 Hz.
+#   - Safe APK installer (~/ROMs/android/apks/) and ES-DE shortcut sync.
 set -u
+
+# Never inherit ES-DE's isolated Debian SDL2/compat LD_LIBRARY_PATH into Arch
+# Wayland apps (labwc, GTK3 splash, Droidloom, or Wayland rgslide-ui).
+unset LD_LIBRARY_PATH
 
 USER_NAME="${USER:-console}"
 HOME_DIR="${HOME:-/home/console}"
@@ -32,8 +28,11 @@ RUN_DIR="/run/rgslide"
 SESSION_FILE="${RUN_DIR}/session"
 EXIT_FILE="${RUN_DIR}/exit-request"
 SETTINGS_FILE="${RUN_DIR}/settings-request"
+KILL_FILE="${RUN_DIR}/kill-game"
 REFRESH_BIN="/usr/local/sbin/rgslide-mainline-refresh"
 RUMBLE_BIN="/usr/local/sbin/rgslide-rumble"
+SPLASH_BIN="/usr/local/lib/rgslide/droidloom-splash.py"
+STATUS_FILE="/tmp/rgslide-droidloom-status-${UID_NUM}.txt"
 
 ANDROID_DIR="${HOME_DIR}/ROMs/android"
 APKS_DIR="${ANDROID_DIR}/apks"
@@ -42,7 +41,10 @@ FAILED_DIR="${APKS_DIR}/failed"
 INSTALL_LOG="${APKS_DIR}/install.log"
 AUTO_MARKER="# RGSLIDE-DROIDLOOM-AUTO"
 
+RGSLIDE_GC_CONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b4,back:b10,guide:b12,start:b11,leftstick:b13,rightstick:b14,leftshoulder:b6,rightshoulder:b7,dpup:b15,dpdown:b16,dpleft:b17,dpright:b18,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Linux,"
+
 LABWC_PID=""
+SPLASH_PID=""
 OWNED_LABWC=0
 STOP_DROIDLOOM_ON_EXIT=0
 
@@ -57,15 +59,16 @@ buzz() {
     fi
 }
 
-clear_flags() {
-    rm -f "$EXIT_FILE" "$SETTINGS_FILE" 2>/dev/null || \
-        sudo -n rm -f "$EXIT_FILE" "$SETTINGS_FILE" 2>/dev/null || true
+take_flag() {
+    local f="$1"
+    [ -e "$f" ] || return 1
+    rm -f "$f" 2>/dev/null || sudo -n rm -f "$f" 2>/dev/null || true
+    return 0
 }
 
-take_exit_flag() {
-    [ -e "$EXIT_FILE" ] || return 1
-    rm -f "$EXIT_FILE" 2>/dev/null || sudo -n rm -f "$EXIT_FILE" 2>/dev/null || true
-    return 0
+clear_flags() {
+    rm -f "$EXIT_FILE" "$SETTINGS_FILE" "$KILL_FILE" 2>/dev/null || \
+        sudo -n rm -f "$EXIT_FILE" "$SETTINGS_FILE" "$KILL_FILE" 2>/dev/null || true
 }
 
 set_session() {
@@ -112,6 +115,28 @@ find_wayland_socket() {
     return 1
 }
 
+apply_wayland_refresh() {
+    command -v wlr-randr >/dev/null 2>&1 || return 0
+    local pref="120"
+    if [ -r /etc/default/rgslide-display ]; then
+        pref="$(sed -n 's/^[[:space:]]*REFRESH=\([0-9a-zA-Z]*\).*/\1/p' /etc/default/rgslide-display | tail -n1)"
+    fi
+    local target_hz="120"
+    case "$pref" in
+        60) target_hz="60" ;;
+        90) target_hz="90" ;;
+        120|auto|"") target_hz="120" ;;
+        *) target_hz="120" ;;
+    esac
+    local mode=""
+    mode="$(WAYLAND_DISPLAY="$WAYLAND_DISPLAY" wlr-randr 2>/dev/null \
+        | awk -v hz="${target_hz}." '$1=="1280x960" && index($3, hz)==1 {print $1 "@" $3 "Hz"; exit}')"
+    if [ -n "$mode" ]; then
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" wlr-randr --output DSI-1 --mode "$mode" >/dev/null 2>&1 || true
+        log "applied Wayland output mode: DSI-1 ${mode}"
+    fi
+}
+
 start_labwc() {
     local existing=""
     if existing="$(find_wayland_socket)" && pgrep -x labwc >/dev/null 2>&1; then
@@ -119,6 +144,7 @@ start_labwc() {
         export XDG_CURRENT_DESKTOP="labwc"
         systemctl --user set-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP=labwc 2>/dev/null || true
         OWNED_LABWC=0
+        apply_wayland_refresh
         return 0
     fi
 
@@ -143,6 +169,7 @@ start_labwc() {
             export WAYLAND_DISPLAY="$sock"
             export XDG_CURRENT_DESKTOP="labwc"
             systemctl --user set-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP=labwc 2>/dev/null || true
+            apply_wayland_refresh
             return 0
         fi
         sleep 0.1
@@ -152,7 +179,79 @@ start_labwc() {
     return 1
 }
 
+start_splash() {
+    local title="$1"
+    local message="$2"
+    stop_splash
+    rm -f "$STATUS_FILE"
+    if [ -r "$SPLASH_BIN" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        GDK_BACKEND=wayland \
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+            python3 "$SPLASH_BIN" \
+                --title "$title" \
+                --message "$message" \
+                --status-file "$STATUS_FILE" >/tmp/rgslide-splash.log 2>&1 &
+        SPLASH_PID=$!
+    fi
+}
+
+update_splash() {
+    if [ -n "$SPLASH_PID" ] && kill -0 "$SPLASH_PID" 2>/dev/null; then
+        printf '%s\n' "$1" > "$STATUS_FILE" 2>/dev/null || true
+    fi
+}
+
+stop_splash() {
+    if [ -n "$SPLASH_PID" ]; then
+        printf 'QUIT\n' > "$STATUS_FILE" 2>/dev/null || true
+        local i
+        for i in $(seq 1 15); do
+            kill -0 "$SPLASH_PID" 2>/dev/null || break
+            sleep 0.05
+        done
+        kill -TERM "$SPLASH_PID" 2>/dev/null || true
+        wait "$SPLASH_PID" 2>/dev/null || true
+        SPLASH_PID=""
+    fi
+    rm -f "$STATUS_FILE" 2>/dev/null || true
+}
+
+show_notice() {
+    local title="$1"
+    local message="$2"
+    local duration="${3:-3.0}"
+    stop_splash
+    if [ -r "$SPLASH_BIN" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        GDK_BACKEND=wayland \
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+            python3 "$SPLASH_BIN" \
+                --title "$title" \
+                --message "$message" \
+                --hint "Tap screen or wait to return to ES-DE" \
+                --duration "$duration" \
+                --no-progress >/tmp/rgslide-splash.log 2>&1 || true
+    fi
+}
+
+open_control_panel() {
+    [ -x /usr/local/bin/rgslide-ui.bin ] || return 0
+    [ -r /usr/share/rgslide/ui/panel.menu ] || return 0
+
+    buzz 1 60
+    log "opening RG Slide Control Panel over Wayland"
+    SDL_VIDEODRIVER=wayland \
+    SDL_AUDIODRIVER=pulseaudio \
+    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+    SDL_GAMECONTROLLERCONFIG="$RGSLIDE_GC_CONFIG" \
+    SDL_GAMECONTROLLERCONFIG_FILE="${HOME_DIR}/.config/SDL-GameControllerDB/gamecontrollerdb.txt" \
+    __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+        /usr/local/bin/rgslide-ui.bin /usr/share/rgslide/ui/panel.menu >/tmp/rgslide-panel-wl.log 2>&1 || true
+    # Discard any stale hotkey flags triggered while the panel was open
+    rm -f "$SETTINGS_FILE" 2>/dev/null || sudo -n rm -f "$SETTINGS_FILE" 2>/dev/null || true
+}
+
 stop_labwc() {
+    stop_splash
     if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ]; then
         if kill -0 "$LABWC_PID" 2>/dev/null; then
             kill -TERM "$LABWC_PID" 2>/dev/null || true
@@ -171,6 +270,9 @@ stop_labwc() {
 
 cleanup_session() {
     if [ "$STOP_DROIDLOOM_ON_EXIT" -eq 1 ]; then
+        if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && kill -0 "$LABWC_PID" 2>/dev/null; then
+            start_splash "Android 17 (Droidloom)" "Closing Android and returning to ES-DE..."
+        fi
         systemctl --user stop droidloom.service >/dev/null 2>&1 || true
         STOP_DROIDLOOM_ON_EXIT=0
     fi
@@ -180,11 +282,28 @@ cleanup_session() {
     set_session menu
 }
 
+ensure_shared_storage_perms() {
+    mkdir -p "${HOME_DIR}/ROMs" "${HOME_DIR}/Downloads" "$APKS_DIR" "$INSTALLED_DIR" "$FAILED_DIR" 2>/dev/null || true
+    chmod 2775 "${HOME_DIR}/ROMs" "${HOME_DIR}/Downloads" 2>/dev/null || true
+}
+
 ensure_droidloom_ready() {
+    ensure_shared_storage_perms
+    update_splash "Starting Android 17 runtime..."
     if ! systemctl --user is-active --quiet droidloom.service; then
-        systemctl --user start droidloom.service
+        systemctl --user reset-failed droidloom.service >/dev/null 2>&1 || true
+        systemctl --user start droidloom.service || return 1
     fi
-    droidloomctl wait
+    update_splash "Waiting for Android 17 to finish booting..."
+    droidloomctl wait || return 1
+    if [ ! -f "${HOME_DIR}/.config/droidloom/rgslide-dpi-applied" ]; then
+        if droidloomctl dpi 280 >/dev/null 2>&1; then
+            mkdir -p "${HOME_DIR}/.config/droidloom"
+            printf '280\n' > "${HOME_DIR}/.config/droidloom/rgslide-dpi-applied"
+            log "applied native RG Slide Android density: 280 dpi"
+        fi
+    fi
+    return 0
 }
 
 sanitize_filename() {
@@ -195,6 +314,8 @@ sanitize_filename() {
 
 write_builtin_shortcuts() {
     mkdir -p "$ANDROID_DIR" "$APKS_DIR" "$INSTALLED_DIR" "$FAILED_DIR"
+    # Remove older redundant Linux file manager entry inside Android section
+    rm -f "${ANDROID_DIR}/04 File Manager (Touch).sh" 2>/dev/null || true
 
     cat > "${ANDROID_DIR}/00 Android Settings.sh" <<'EOF'
 #!/bin/sh
@@ -212,16 +333,11 @@ EOF
 #!/bin/sh
 exec /usr/local/bin/rgslide-droidloom sync --boot
 EOF
-    cat > "${ANDROID_DIR}/04 File Manager (Touch).sh" <<'EOF'
-#!/bin/sh
-exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs/android/apks
-EOF
     chmod 0755 \
         "${ANDROID_DIR}/00 Android Settings.sh" \
         "${ANDROID_DIR}/01 Android Files.sh" \
         "${ANDROID_DIR}/02 Install APKs.sh" \
-        "${ANDROID_DIR}/03 Sync Android Apps.sh" \
-        "${ANDROID_DIR}/04 File Manager (Touch).sh"
+        "${ANDROID_DIR}/03 Sync Android Apps.sh"
 }
 
 sync_shortcuts_from_desktop_and_ctl() {
@@ -294,7 +410,26 @@ EOF
         done
     fi
 
+    SYNC_COUNT="$count"
     log "synced ${count} user Android app shortcut(s) in ${ANDROID_DIR}"
+}
+
+launch_package_with_retry() {
+    local pkg="$1"
+    shift
+    local attempt
+    for attempt in 1 2 3; do
+        if droidloomctl launch "$pkg" "$@" >/tmp/rgslide-droidloom-launch.log 2>&1; then
+            return 0
+        fi
+        # Fallback without --component on retry in case component syntax/state changed
+        if [ $# -gt 0 ] && droidloomctl launch "$pkg" >/tmp/rgslide-droidloom-launch.log 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    log "failed to launch ${pkg}: $(cat /tmp/rgslide-droidloom-launch.log 2>/dev/null || true)"
+    return 1
 }
 
 cmd_launch() {
@@ -311,23 +446,42 @@ cmd_launch() {
     set_session game
 
     start_labwc || return 1
+    start_splash "Android 17 (Droidloom)" "Starting Android 17 runtime..."
     STOP_DROIDLOOM_ON_EXIT=1
-    ensure_droidloom_ready || return 1
 
-    log "launching ${pkg}..."
-    droidloomctl launch "$pkg" "${extra_args[@]}" || return 1
+    if ! ensure_droidloom_ready; then
+        show_notice "Android 17 (Droidloom)" "Android failed to start.\nCheck journalctl --user -u droidloom." 4.0
+        return 1
+    fi
+
+    update_splash "Opening ${pkg}..."
+    if ! launch_package_with_retry "$pkg" "${extra_args[@]}"; then
+        show_notice "Android 17 (Droidloom)" "Could not launch ${pkg}.\nReturning to ES-DE..." 3.5
+        return 1
+    fi
+
+    sleep 0.5
+    stop_splash
     sync_shortcuts_from_desktop_and_ctl >/dev/null 2>&1 || true
 
     while true; do
-        if take_exit_flag; then
-            log "exit-request received (Start+Back); returning to ES-DE"
+        if take_flag "$EXIT_FILE" || take_flag "$KILL_FILE"; then
+            log "exit requested; returning cleanly to ES-DE"
             buzz 1 80
             break
+        fi
+        if take_flag "$SETTINGS_FILE"; then
+            open_control_panel
+            if take_flag "$KILL_FILE" || take_flag "$EXIT_FILE"; then
+                log "exit requested from Control Panel; returning to ES-DE"
+                buzz 1 80
+                break
+            fi
         fi
         if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && ! kill -0 "$LABWC_PID" 2>/dev/null; then
             break
         fi
-        sleep 0.25
+        sleep 0.2
     done
 }
 
@@ -336,61 +490,81 @@ cmd_sync() {
     if [ "${1:-}" = "--boot" ]; then
         boot=1
     fi
-    if [ "$boot" -eq 1 ] && ! systemctl --user is-active --quiet droidloom.service; then
+    SYNC_COUNT=0
+    if [ "$boot" -eq 1 ]; then
         trap cleanup_session EXIT INT TERM
-        start_labwc || true
-        STOP_DROIDLOOM_ON_EXIT=1
-        ensure_droidloom_ready || true
+        clear_flags
+        set_session game
+        start_labwc || return 1
+        start_splash "Sync Android Apps" "Booting Android 17 to read installed apps..."
+        if ! systemctl --user is-active --quiet droidloom.service; then
+            STOP_DROIDLOOM_ON_EXIT=1
+            ensure_droidloom_ready || true
+        fi
+        update_splash "Refreshing ES-DE Android shortcuts..."
+        sync_shortcuts_from_desktop_and_ctl
+        buzz 1 70
+        show_notice "Sync Android Apps" "Synced ${SYNC_COUNT} user Android app(s) + built-in tools.\nRe-enter Android in ES-DE (or restart ES-DE) to see new apps." 3.0
+    else
+        sync_shortcuts_from_desktop_and_ctl
+        buzz 1 60
     fi
-    sync_shortcuts_from_desktop_and_ctl
-    buzz 1 60
 }
 
 cmd_install_apks() {
-    mkdir -p "$APKS_DIR" "$INSTALLED_DIR" "$FAILED_DIR"
+    ensure_shared_storage_perms
     shopt -s nullglob
     local apks=("${APKS_DIR}"/*.apk "${APKS_DIR}"/*.APK)
     shopt -u nullglob
 
+    trap cleanup_session EXIT INT TERM
+    clear_flags
+    set_session game
+    start_labwc || return 1
+
     if [ "${#apks[@]}" -eq 0 ]; then
-        printf '[%s] No .apk files found in %s\n' "$(date -Iseconds)" "$APKS_DIR" | tee -a "$INSTALL_LOG"
+        printf '[%s] No .apk files found in %s\n' "$(date -Iseconds)" "$APKS_DIR" >> "$INSTALL_LOG"
         buzz 2 60
+        show_notice "Install APKs" "No .apk files found in:\n/home/console/ROMs/android/apks\n\nCopy .apk files there (or via Android Files -> ROMs/android/apks) and run again." 4.0
         return 0
     fi
 
-    local was_running=0
-    if systemctl --user is-active --quiet droidloom.service; then
-        was_running=1
-    else
-        trap cleanup_session EXIT INT TERM
-        start_labwc || return 1
+    start_splash "Install APKs" "Found ${#apks[@]} APK(s). Starting Android 17..."
+    if ! systemctl --user is-active --quiet droidloom.service; then
         STOP_DROIDLOOM_ON_EXIT=1
-        ensure_droidloom_ready || return 1
+    fi
+    if ! ensure_droidloom_ready; then
+        show_notice "Install APKs" "Android failed to start.\nCheck journalctl --user -u droidloom." 4.0
+        return 1
     fi
 
-    local ok=0 fail=0 apk base
+    local ok=0 fail=0 idx=0 total="${#apks[@]}" apk base
     for apk in "${apks[@]}"; do
+        idx=$((idx + 1))
         base="$(basename "$apk")"
-        printf '[%s] Installing %s...\n' "$(date -Iseconds)" "$base" | tee -a "$INSTALL_LOG"
+        update_splash "Installing (${idx}/${total}): ${base}..."
+        printf '[%s] Installing %s...\n' "$(date -Iseconds)" "$base" >> "$INSTALL_LOG"
         if droidloomctl install "$apk" >>"$INSTALL_LOG" 2>&1; then
             mv -f "$apk" "${INSTALLED_DIR}/${base}"
-            printf '[%s] OK: %s\n' "$(date -Iseconds)" "$base" | tee -a "$INSTALL_LOG"
+            printf '[%s] OK: %s\n' "$(date -Iseconds)" "$base" >> "$INSTALL_LOG"
             ok=$((ok + 1))
         else
             mv -f "$apk" "${FAILED_DIR}/${base}"
-            printf '[%s] FAILED: %s\n' "$(date -Iseconds)" "$base" | tee -a "$INSTALL_LOG"
+            printf '[%s] FAILED: %s\n' "$(date -Iseconds)" "$base" >> "$INSTALL_LOG"
             fail=$((fail + 1))
         fi
     done
 
+    update_splash "Updating ES-DE Android shortcuts..."
+    SYNC_COUNT=0
     sync_shortcuts_from_desktop_and_ctl
     if [ "$fail" -eq 0 ]; then
         buzz 1 100
+        show_notice "Install APKs" "Installed ${ok} APK(s) successfully!\nArchived to apks/installed/ and synced ${SYNC_COUNT} app(s) to ES-DE." 3.5
     else
         buzz 2 100
+        show_notice "Install APKs" "Installed: ${ok}   |   Failed: ${fail}\nFailed APKs moved to apks/failed/ (see apks/install.log)." 4.0
     fi
-    log "APK install summary: ok=${ok}, failed=${fail} (log: ${INSTALL_LOG})"
-    [ "$was_running" -eq 1 ] || true
     return 0
 }
 
@@ -406,17 +580,20 @@ cmd_install_apk() {
     else
         trap cleanup_session EXIT INT TERM
         start_labwc || return 1
+        start_splash "Install APK" "Starting Android 17 to install $(basename "$apk")..."
         STOP_DROIDLOOM_ON_EXIT=1
         ensure_droidloom_ready || return 1
     fi
+    update_splash "Installing $(basename "$apk")..."
     if droidloomctl install "$apk"; then
         sync_shortcuts_from_desktop_and_ctl
         buzz 1 100
+        [ "$was_running" -eq 1 ] || show_notice "Install APK" "Installed $(basename "$apk") successfully!" 2.5
     else
         buzz 2 100
+        [ "$was_running" -eq 1 ] || show_notice "Install APK" "Failed to install $(basename "$apk")." 3.0
         return 1
     fi
-    [ "$was_running" -eq 1 ] || true
 }
 
 cmd_filemanager() {
@@ -435,18 +612,28 @@ cmd_filemanager() {
     local fm_pid=$!
 
     while kill -0 "$fm_pid" 2>/dev/null; do
-        if take_exit_flag; then
-            log "exit-request received (Start+Back); closing File Manager"
+        if take_flag "$EXIT_FILE" || take_flag "$KILL_FILE"; then
+            log "exit requested; closing File Manager"
             buzz 1 80
             kill -TERM "$fm_pid" 2>/dev/null || true
             sleep 0.3
             kill -9 "$fm_pid" 2>/dev/null || true
             break
         fi
+        if take_flag "$SETTINGS_FILE"; then
+            open_control_panel
+            if take_flag "$KILL_FILE" || take_flag "$EXIT_FILE"; then
+                buzz 1 80
+                kill -TERM "$fm_pid" 2>/dev/null || true
+                sleep 0.3
+                kill -9 "$fm_pid" 2>/dev/null || true
+                break
+            fi
+        fi
         if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && ! kill -0 "$LABWC_PID" 2>/dev/null; then
             break
         fi
-        sleep 0.25
+        sleep 0.2
     done
     wait "$fm_pid" 2>/dev/null || true
 }

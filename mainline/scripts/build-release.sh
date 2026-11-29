@@ -17,6 +17,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_MAIN="$ROOT_DIR/out/mainline"
 DEVICE="${DEVICE:-rgslide}"
+DISTRO="${DISTRO:-debian}"
+WITH_DROIDLOOM="${WITH_DROIDLOOM:-0}"
 MISC_SLOT="${MISC_SLOT:-b}"
 ZSTD_LEVEL="${ZSTD_LEVEL:-9}"
 
@@ -27,7 +29,7 @@ for arg in "$@"; do
         --all) RUN_ALL=1 ;;
         -h|--help)
             echo "Usage: $0 [--all] [version]"
-            echo "Env: DEVICE=rgslide MISC_SLOT=b ZSTD_LEVEL=9"
+            echo "Env: DEVICE=rgslide DISTRO=debian|arch WITH_DROIDLOOM=0|1 MISC_SLOT=b ZSTD_LEVEL=9"
             exit 0
             ;;
         *) VERSION="$arg" ;;
@@ -36,7 +38,28 @@ done
 VERSION="${VERSION:-v1.0.0-rc1}"
 
 BOOT_IMG="$OUT_MAIN/boot-mainline-m0.img"
-ROOTFS_IMG="$OUT_MAIN/rootfs-mainline-${DEVICE}.ext4"
+case "$DISTRO" in
+    debian)
+        ROOTFS_IMG="${ROOTFS_IMG:-$OUT_MAIN/rootfs-mainline-${DEVICE}.ext4}"
+        DISTRO_TAG=""
+        ROOTFS_DESC="Debian 13 arm64 + Mesa Panfrost + ES-DE + RetroArch"
+        ;;
+    arch)
+        if [ "$WITH_DROIDLOOM" = "1" ]; then
+            ROOTFS_IMG="${ROOTFS_IMG:-$OUT_MAIN/rootfs-mainline-arch-droidloom-${DEVICE}.ext4}"
+            DISTRO_TAG="-arch-droidloom"
+            ROOTFS_DESC="Arch Linux ARM aarch64 + Mesa Panfrost + PipeWire + Droidloom (Android 17) + ES-DE + RetroArch"
+        else
+            ROOTFS_IMG="${ROOTFS_IMG:-$OUT_MAIN/rootfs-mainline-arch-${DEVICE}.ext4}"
+            DISTRO_TAG="-arch"
+            ROOTFS_DESC="Arch Linux ARM aarch64 + Mesa Panfrost + PipeWire + ES-DE + RetroArch"
+        fi
+        ;;
+    *)
+        echo "[build-release] ERROR: unsupported DISTRO='$DISTRO' (expected debian or arch)" >&2
+        exit 2
+        ;;
+esac
 FDL1="$ROOT_DIR/dump/fdl/fdl1-dl.bin"
 FDL2="$ROOT_DIR/dump/fdl/fdl2-dl.bin"
 MISC_BASE="$ROOT_DIR/dump/min/misc.img"
@@ -44,9 +67,10 @@ SPD_DUMP="$ROOT_DIR/tools/spd_dump"
 FLASHER="$ROOT_DIR/tools/flash-rgslide.sh"
 
 if [ "$RUN_ALL" -eq 1 ]; then
-    echo "[build-release] running pack-boot.sh + build-rootfs.sh..."
+    echo "[build-release] running pack-boot.sh + build-rootfs.sh ($DISTRO)..."
     "$ROOT_DIR/mainline/scripts/pack-boot.sh" "$BOOT_IMG"
-    DEVICE="$DEVICE" "$ROOT_DIR/mainline/scripts/build-rootfs.sh" "$ROOTFS_IMG"
+    DEVICE="$DEVICE" WITH_DROIDLOOM="$WITH_DROIDLOOM" \
+        "$ROOT_DIR/mainline/scripts/build-rootfs.sh" "$DISTRO" "$ROOTFS_IMG"
 fi
 
 for req in "$BOOT_IMG" "$ROOTFS_IMG" "$FDL1" "$FDL2" "$MISC_BASE" "$SPD_DUMP" "$FLASHER"; do
@@ -54,7 +78,7 @@ for req in "$BOOT_IMG" "$ROOTFS_IMG" "$FDL1" "$FDL2" "$MISC_BASE" "$SPD_DUMP" "$
 done
 
 REL_ROOT="$OUT_MAIN/release"
-PKG_NAME="${DEVICE}-linux-6.18-${VERSION}"
+PKG_NAME="${DEVICE}-linux-6.18${DISTRO_TAG}-${VERSION}"
 PKG_DIR="$REL_ROOT/${PKG_NAME}-brom"
 ARCHIVE="$REL_ROOT/${PKG_NAME}-brom.tar.zst"
 
@@ -103,7 +127,7 @@ stock partitions or Anbernic's official factory firmware before flashing.
 What gets flashed (Slot ${MISC_SLOT^^}):
   - boot_${MISC_SLOT}  <- boot.img (Linux 6.18.60-rgslide-m0 + minimal initramfs)
   - misc               <- misc.img (selects Slot ${MISC_SLOT^^})
-  - userdata           <- userdata.ext4 (Debian 13 arm64 + Mesa Panfrost + ES-DE + RetroArch)
+  - userdata           <- userdata.ext4 (${ROOTFS_DESC})
 
 Quick Flash Instructions (Linux x86_64 host):
   1. Verify checksums:
