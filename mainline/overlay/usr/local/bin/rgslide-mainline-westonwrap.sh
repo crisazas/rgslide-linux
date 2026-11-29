@@ -138,10 +138,15 @@ export XDG_RUNTIME_DIR="$RT_DIR"
 export WAYLAND_DISPLAY="wayland-1"
 [ -n "$XDISP" ] && export DISPLAY="$XDISP"
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
-export SDL_AUDIODRIVER=alsa
-export ALSOFT_DRIVERS=alsa
+[ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
+export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
+export ALSOFT_DRIVERS="${ALSOFT_DRIVERS:-alsa}"
 export SDL_GAMECONTROLLERCONFIG_FILE=/home/console/.config/SDL-GameControllerDB/gamecontrollerdb.txt
-export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu${WRAPPED_LIBRARY_PATH:+:$WRAPPED_LIBRARY_PATH}"
+if [ -d /usr/lib/aarch64-linux-gnu ]; then
+    export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu${WRAPPED_LIBRARY_PATH:+:$WRAPPED_LIBRARY_PATH}"
+else
+    export LD_LIBRARY_PATH="/usr/lib${WRAPPED_LIBRARY_PATH:+:$WRAPPED_LIBRARY_PATH}"
+fi
 
 if [ -x "$1" ] && ldd "$1" 2>/dev/null | grep -qE 'libwayland-client|libSDL2-2\.0'; then
     export SDL_VIDEODRIVER=wayland

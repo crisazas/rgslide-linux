@@ -114,7 +114,10 @@ EOF
 
     # Console UI overlay (rgslide-ctl, ctl.py, PortMaster, menus, settings launchers, translations, autoconfig)
     if [ -d "$OVERLAY_DIR" ]; then
-        cp -a "$OVERLAY_DIR/." "$ROOT/"
+        # Use tar --keep-directory-symlink so distro layouts where /usr/sbin -> bin (e.g. Arch)
+        # merge cleanly instead of failing on directory-over-symlink copies.
+        tar -C "$OVERLAY_DIR" --exclude='__pycache__' -cf - . \
+            | tar -C "$ROOT" --keep-directory-symlink --no-overwrite-dir --no-same-owner -xpf -
         chmod 0755 "$ROOT/etc/bluetooth" 2>/dev/null || true
         chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
             "$BIN/rgslide-mainline-port-launch" "$BIN/rgslide-mainline-westonwrap.sh" \
@@ -148,7 +151,7 @@ case "${1:-}" in
         STAGE="$(mktemp -d)"
         trap 'rm -rf "$STAGE"' EXIT
         install_into_dir "$STAGE"
-        tar -C "$STAGE" --owner=0 --group=0 -cf - . | ssh "$TARGET" 'sudo tar --no-overwrite-dir -C / -xf - && sudo systemctl daemon-reload'
+        tar -C "$STAGE" --owner=0 --group=0 -cf - . | ssh "$TARGET" 'sudo tar --keep-directory-symlink --no-overwrite-dir -C / -xf - && sudo systemctl daemon-reload'
         echo "[install-userdata] deployed to $TARGET and reloaded systemd"
         ;;
     *)

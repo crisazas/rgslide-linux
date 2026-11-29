@@ -3,16 +3,24 @@
 # Uses Debian's upstream SDL2 + Mesa GLVND (50_mesa.json), zero libhybris.
 set -u
 
+[ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
+
 export HOME=/home/console
 export USER=console
 export LOGNAME=console
 export SDL_VIDEODRIVER=kmsdrm
 export SDL_KMSDRM_DEVICE_INDEX=1
-export SDL_AUDIODRIVER=alsa
+export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
 export SDL_GAMECONTROLLERCONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b4,back:b10,guide:b12,start:b11,leftstick:b13,rightstick:b14,leftshoulder:b6,rightshoulder:b7,dpup:b15,dpdown:b16,dpleft:b17,dpright:b18,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Linux,"
 export SDL_GAMECONTROLLERCONFIG_FILE=/home/console/.config/SDL-GameControllerDB/gamecontrollerdb.txt
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
-export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -d /usr/lib/aarch64-linux-gnu ]; then
+    export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+elif [ -d /opt/es-de/lib/sdl2 ]; then
+    export LD_LIBRARY_PATH="/opt/es-de/lib/sdl2:/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+else
+    export LD_LIBRARY_PATH="/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 
 mkdir -p /run/rgslide 2>/dev/null || true
 echo menu > /run/rgslide/session 2>/dev/null || true
@@ -23,4 +31,7 @@ if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
 fi
 
+if [ -x /usr/bin/es-de ]; then
+    exec /usr/bin/es-de "$@"
+fi
 exec /opt/es-de/bin/es-de "$@"
