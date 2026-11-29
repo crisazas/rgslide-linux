@@ -62,11 +62,11 @@ No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker6
   - **Bluetooth 5.0 (`hci0` + `hidp` + `bluetoothd`):** Patched SDIO `sprdbt_tty` (`0001-sprdbt-tty-sdio-transport.patch`, SDIO channels 3/17 + 4-byte `bus_puh_t` header) + `rgslide-bt-init` + native `btattach -P h4` via `rgslide-mainline-bt.service` (verified cold-boot & live scanning).
   - USB Gadget ECM (`10.55.0.2/24` + SSH) and ACM serial console (`/dev/ttyACM0`).
 
-### Known Limitations & In-Progress Work
+### Known Limitations
 
 * **Hardware Video Decoder (VPU):** No upstream V4L2 driver exists for Unisoc T820 VSP; video playback and libretro cores decode in software.
 * **USB-C DisplayPort / HDMI Alt Mode:** Untested on Linux 6.18.
-* **Standalone 6.18 BROM Release Image:** Kernel, modules, and systemd services are built and installed reproducibly onto Debian 13 `userdata` via `mainline/systemd/install-userdata.sh`; packaging a single-archive BROM release image for 6.18 is the next milestone.
+* **RG406H / RG476H Profiles:** Carried over from `legacy-5.4` and untested on Linux 6.18.
 
 ---
 
@@ -115,10 +115,17 @@ Compiles `rgslide_joypad.ko`, `wcn_bsp`, `sprd_wlan_combo`, `sprdbt_tty`, `sprd_
 
 Produces `out/mainline/boot-mainline-m0.img` with the minimal `mainline/initramfs/` LZ4-legacy ramdisk.
 
-### 5. Build Base Debian 13 Rootfs (Optional, for Fresh `userdata`)
+### 5. Build Standalone Debian 13 Rootfs & BROM Release Archive
 
 ```bash
-./scripts/build-rootfs.sh
+./mainline/scripts/build-rootfs.sh
+./mainline/scripts/build-release.sh v1.0.0-rc1
+```
+
+Or rebuild the boot image, rootfs, and BROM `.tar.zst` archive (Slot B `boot.img`, `misc.img`, `userdata.ext4`, FDL loaders, `flash.sh`, and `SHA256SUMS`) in a single command after any kernel, module, or daemon change:
+
+```bash
+./mainline/scripts/build-release.sh --all v1.0.0-rc1
 ```
 
 ---

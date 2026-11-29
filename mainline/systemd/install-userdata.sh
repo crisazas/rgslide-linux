@@ -66,9 +66,17 @@ install_into_dir() {
         rgslide-mainline-hotkeyd.service \
         rgslide-mainline-imu.service \
         rgslide-mainline-sleep.service \
-        rgslide-mainline-esde.service; do
+        rgslide-mainline-esde.service \
+        rgslide-resize.service; do
         install -m 0644 "$HERE/$u" "$SYS/$u"
         ln -sf "/etc/systemd/system/$u" "$WANTS/$u"
+    done
+
+    # Default symlinks for rgslide-ctl on pure Stage 2 images (without Stage 1 scripts)
+    for helper in brightness volume fan; do
+        if [ ! -e "$SBIN/rgslide-$helper" ]; then
+            ln -sf "/usr/local/sbin/rgslide-mainline-$helper" "$SBIN/rgslide-$helper"
+        fi
     done
 
     # Bluetooth drop-in (start only when hci0 is present, independent of Stage 1)
@@ -83,7 +91,7 @@ EOF
     # Console UI overlay (rgslide-ctl, menus, settings launchers, translations, autoconfig)
     if [ -d "$OVERLAY_DIR" ]; then
         cp -a "$OVERLAY_DIR/." "$ROOT/"
-        chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" 2>/dev/null || true
+        chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" "$SBIN/rgslide-resize" 2>/dev/null || true
         ln -sf /usr/local/bin/rgslide-esde-retroarch "$BIN/retroarch"
     fi
 

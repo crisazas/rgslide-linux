@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Assemble a clean, standalone Linux 6.18 LTS Debian 13 (Trixie) arm64 rootfs
+# image (zero libhybris, zero /opt/android, zero Stage 1 5.4.233 blobs).
+#
+# Reuses a cached base Debian rootfs in out/mainline/base-rootfs so repeated
+# rebuilds after kernel/module/daemon/menu edits finish in seconds.
+#
+# Usage:
+#   ./mainline/scripts/build-rootfs.sh [output.ext4]
+#   DEVICE=rgslide SIZE=2600M ./mainline/scripts/build-rootfs.sh
+#   REBUILD_BASE=1 ./mainline/scripts/build-rootfs.sh
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT_MAIN="$ROOT_DIR/out/mainline"
+DEVICE="${DEVICE:-rgslide}"
+DEV_DIR="$ROOT_DIR/devices/$DEVICE"
+KV="${KV:-6.18.60}"
+KREL="${KREL:-${KV}-rgslide-m0}"
+IMG="${1:-$OUT_MAIN/rootfs-mainline-${DEVICE}.ext4}"
+SIZE="${SIZE:-2600M}"
+MIRROR="${MIRROR:-http://deb.debian.org/debian}"
+
+BASE_DIR="$OUT_MAIN/base-rootfs"
+MOD_SRC="$OUT_MAIN/modules/$KREL/extra"
+WIFI_FW_DIR="${WIFI_FW_DIR:-$ROOT_DIR/out/wifi-fw}"
+BT_INIT_BIN="${BT_INIT_BIN:-$ROOT_DIR/out/bt/bt-init}"
+ESDE_SRC="${ESDE_SRC:-$ROOT_DIR/out/esde-root/opt/es-de}"
+RA_STAGE_SRC="${RA_STAGE_SRC:-$ROOT_DIR/out/retroarch-stage/opt/retroarch}"
+EXTRA_CORES_DIR="${EXTRA_CORES_DIR:-$ROOT_DIR/out/extra-cores}"
+EXTRA_CORES_INFO_DIR="${EXTRA_CORES_INFO_DIR:-$ROOT_DIR/out/extra-cores-info}"
+RA_EXTRA_LIBS="${RA_EXTRA_LIBS:-$ROOT_DIR/out/ra-extra-libs/usr/lib/aarch64-linux-gnu}"
+RA_ASSETS_SRC="${RA_ASSETS_SRC:-$ROOT_DIR/out/ra-assets-x/usr/share/libretro/assets}"
+
+UI_BIN="$ROOT_DIR/out/rgslide-ui.lang"
+[ -x "$UI_BIN" ] || UI_BIN="$ROOT_DIR/out/rgslide-ui"
+
+MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved openssh-server \
+  wpasupplicant iw rfkill bluez alsa-utils kmod udev dbus usbutils pciutils \
+  iproute2 iputils-ping ca-certificates locales sudo vim-tiny htop curl unzip \
+  e2fsprogs python3 libegl1 libgles2 libgl1-mesa-dri libgbm1 libdrm2 \
+  mesa-utils kmscube libsdl2-2.0-0 libsdl2-mixer-2.0-0 libsdl2-image-2.0-0 \
+  libsdl2-ttf-2.0-0 fonts-noto-core fonts-dejavu-core libinih1 \
+  libavcodec61 libavfilter10 libavformat61 libavutil59 libfreetype6 \
+  libharfbuzz0b libicu76 retroarch squashfuse fuse3"
+
+# Check required local artifacts
+for req in "$MOD_SRC/panfrost.ko" "$MOD_SRC/sprd-drm.ko" "$MOD_SRC/rgslide_joypad.ko" \
+           "$MOD_SRC/wcn_bsp.ko" "$MOD_SRC/sprd_wlan_combo.ko" "$MOD_SRC/sprdbt_tty.ko" \
+           "$ESDE_SRC/bin/es-de" "$UI_BIN"; do
+    [ -e "$req" ] || { echo "[build-rootfs] ERROR: missing required artifact: $req" >&2; exit 1; }
+done
+
+mkdir -p "$OUT_MAIN"
+
+# 1. Prepare cached Debian 13 (Trixie) arm64 base rootfs
+umnt_base() {
+    for m in dev sys proc; do
+        if mountpoint -q "$BASE_DIR/$m" 2>/dev/null; then
+            sudo mount --make-rslave "$BASE_DIR/$m" 2>/dev/null || true
+            sudo umount -R "$BASE_DIR/$m" 2>/dev/null || true
+        fi
+    done
+}
+
+if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || [ ! -x "$BASE_DIR/usr/bin/amixer" ]; then
+    trap umnt_base EXIT
+    if [ "${REBUILD_BASE:-0}" = "1" ]; then
+        sudo rm -rf "$BASE_DIR"
+    fi
+    if [ ! -x "$BASE_DIR/usr/bin/dpkg" ]; then
+        if [ -n "${SEED_ROOTFS:-}" ] && [ -x "$SEED_ROOTFS/usr/bin/dpkg" ] && [ "${REBUILD_BASE:-0}" != "1" ]; then
+            echo "[build-rootfs] seeding $BASE_DIR from $SEED_ROOTFS..."
+            sudo rm -rf "$BASE_DIR"
+            sudo cp -a "$SEED_ROOTFS" "$BASE_DIR"
+            sudo rm -rf "$BASE_DIR/opt/android" "$BASE_DIR/opt/android-link" \
+                "$BASE_DIR/opt/hybris" "$BASE_DIR/opt/hybris-glvnd" \
+                "$BASE_DIR/opt/emulationstation" "$BASE_DIR/opt/rgslide" \
+                "$BASE_DIR/system" "$BASE_DIR/vendor" "$BASE_DIR/apex" \
+                "$BASE_DIR/lib/modules/5.4.233" \
+                "$BASE_DIR/usr/share/glvnd/egl_vendor.d/10_libhybris.json" \
+                "$BASE_DIR/etc/ld.so.conf.d/rgslide-hybris.conf" \
+                "$BASE_DIR/etc/ld.so.conf.d/es.conf" \
+                "$BASE_DIR/etc/profile.d/rgslide-hybris.sh" \
+                "$BASE_DIR/etc/environment.d/60-rgslide-hybris.conf" \
+                "$BASE_DIR/usr/local/lib/aarch64-linux-gnu"
+        else
+            echo "[build-rootfs] bootstrapping fresh Debian 13 (Trixie) arm64 into $BASE_DIR..."
+            sudo rm -rf "$BASE_DIR"
+            sudo debootstrap --arch=arm64 --variant=minbase --include=systemd-sysv,init \
+                trixie "$BASE_DIR" "$MIRROR"
+        fi
+    fi
+
+    echo "[build-rootfs] ensuring native Mesa Panfrost, SDL2, ALSA, RetroArch, Wi-Fi & BT packages..."
+    sudo cp /usr/bin/qemu-aarch64-static "$BASE_DIR/usr/bin/"
+    sudo cp /etc/resolv.conf "$BASE_DIR/etc/resolv.conf"
+    for m in proc sys dev; do
+        mountpoint -q "$BASE_DIR/$m" || sudo mount --rbind "/$m" "$BASE_DIR/$m"
+    done
+    printf '#!/bin/sh\nexit 101\n' | sudo tee "$BASE_DIR/usr/sbin/policy-rc.d" >/dev/null
+    sudo chmod 755 "$BASE_DIR/usr/sbin/policy-rc.d"
+    sudo chroot "$BASE_DIR" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C \
+        sh -c "apt-get update -qq && apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold $MAINLINE_PKGS && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin"
+    sudo rm -f "$BASE_DIR/usr/sbin/policy-rc.d"
+
+    # Locale, default user/root credentials, SSH host keys
+    sudo sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' "$BASE_DIR/etc/locale.gen"
+    sudo chroot "$BASE_DIR" /usr/bin/env LC_ALL=C sh -c '
+        locale-gen >/dev/null 2>&1 || true
+        update-locale LANG=en_US.UTF-8 >/dev/null 2>&1 || true
+        id console >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo,audio,video,input,render,plugdev,netdev,bluetooth console
+        usermod -aG sudo,audio,video,input,render,plugdev,netdev,bluetooth console 2>/dev/null || true
+        echo "console:console" | chpasswd
+        echo "root:root" | chpasswd
+        ssh-keygen -A >/dev/null 2>&1 || true
+        systemctl enable systemd-networkd ssh getty@ttyGS0 >/dev/null 2>&1 || true
+    '
+    printf 'console ALL=(ALL) NOPASSWD:ALL\n' | sudo tee "$BASE_DIR/etc/sudoers.d/console" >/dev/null
+    sudo chmod 440 "$BASE_DIR/etc/sudoers.d/console"
+    sudo sed -i 's/^#*PermitRootLogin.*/PermitRootLogin prohibit-password/' "$BASE_DIR/etc/ssh/sshd_config"
+    printf '#!/bin/sh\nexec /sbin/init "$@"\n' | sudo tee "$BASE_DIR/init" >/dev/null
+    sudo chmod 755 "$BASE_DIR/init"
+    printf '%s\n' "$DEVICE" | sudo tee "$BASE_DIR/etc/hostname" >/dev/null
+    printf '127.0.0.1 localhost\n127.0.1.1 %s\n10.55.0.1 host\n' "$DEVICE" | sudo tee "$BASE_DIR/etc/hosts" >/dev/null
+
+    umnt_base
+    sudo rm -f "$BASE_DIR/usr/bin/qemu-aarch64-static" "$BASE_DIR/etc/resolv.conf"
+    trap - EXIT
+fi
+
+STAGE="$(mktemp -d "$OUT_MAIN/rootfs-stage.XXXXXX")"
+trap 'sudo rm -rf "$STAGE"' EXIT
+
+echo "[build-rootfs] 1/6 copying cached Debian 13 base rootfs..."
+sudo cp -a "$BASE_DIR/." "$STAGE/"
+
+echo "[build-rootfs] 2/6 installing Linux $KREL modules + depmod..."
+sudo install -d "$STAGE/lib/modules/$KREL/extra"
+sudo cp -a "$MOD_SRC/." "$STAGE/lib/modules/$KREL/extra/"
+if [ -f "$OUT_MAIN/panfrost-stripped.ko" ] && [ "$OUT_MAIN/panfrost-stripped.ko" -nt "$STAGE/lib/modules/$KREL/extra/panfrost.ko" ]; then
+    sudo install -m 0644 "$OUT_MAIN/panfrost-stripped.ko" "$STAGE/lib/modules/$KREL/extra/panfrost.ko"
+fi
+sudo depmod -a -b "$STAGE" "$KREL" 2>/dev/null || true
+
+echo "[build-rootfs] 3/6 installing Marlin3 firmware and rgslide-bt-init..."
+if [ -d "$WIFI_FW_DIR" ]; then
+    sudo install -d "$STAGE/usr/lib/firmware"
+    sudo cp -a "$WIFI_FW_DIR/." "$STAGE/usr/lib/firmware/"
+    sudo cp -a "$WIFI_FW_DIR/sprd/"*.ini "$STAGE/usr/lib/firmware/" 2>/dev/null || true
+fi
+if [ -x "$BT_INIT_BIN" ]; then
+    sudo install -d "$STAGE/usr/local/sbin"
+    sudo install -m 0755 "$BT_INIT_BIN" "$STAGE/usr/local/sbin/rgslide-bt-init"
+fi
+
+echo "[build-rootfs] 4/6 installing native ES-DE, RetroArch cores/assets, and rgslide-ui..."
+sudo install -d "$STAGE/opt" "$STAGE/usr/local/bin" "$STAGE/usr/share/rgslide/sounds"
+sudo cp -a "$ESDE_SRC" "$STAGE/opt/es-de"
+
+if [ -d "$RA_STAGE_SRC" ]; then
+    sudo cp -a "$RA_STAGE_SRC" "$STAGE/opt/retroarch"
+else
+    sudo install -d "$STAGE/opt/retroarch/lib/libretro" "$STAGE/opt/retroarch/info" \
+        "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
+        "$STAGE/opt/retroarch/system" "$STAGE/opt/retroarch/config"
+fi
+[ -d "$EXTRA_CORES_DIR" ] && sudo cp -a "$EXTRA_CORES_DIR/"*.so "$STAGE/opt/retroarch/lib/libretro/" 2>/dev/null || true
+[ -d "$EXTRA_CORES_INFO_DIR" ] && sudo cp -a "$EXTRA_CORES_INFO_DIR/"*.info "$STAGE/opt/retroarch/info/" 2>/dev/null || true
+if [ -d "$RA_EXTRA_LIBS" ]; then
+    sudo install -d "$STAGE/opt/retroarch/lib"
+    sudo cp -a "$RA_EXTRA_LIBS/." "$STAGE/opt/retroarch/lib/"
+fi
+if [ -d "$RA_ASSETS_SRC" ]; then
+    sudo install -d "$STAGE/opt/retroarch/share/assets"
+    for sub in xmb menu_widgets branding wallpapers pkg; do
+        [ -d "$RA_ASSETS_SRC/$sub" ] && sudo cp -a "$RA_ASSETS_SRC/$sub" "$STAGE/opt/retroarch/share/assets/"
+    done
+    for d in "$STAGE/opt/retroarch/share/assets/xmb"/*; do
+        [ -d "$d" ] && sudo ln -sf /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf "$d/font.ttf" || true
+    done
+fi
+sudo ln -sfn /opt/retroarch/info "$STAGE/opt/retroarch/share/info"
+sudo chmod -R a+rwX "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
+    "$STAGE/opt/retroarch/system" "$STAGE/opt/retroarch/config" "$STAGE/opt/retroarch/info" 2>/dev/null || true
+
+# Install rgslide-ui binary + native Mesa Panfrost KMS wrapper
+sudo install -m 0755 "$UI_BIN" "$STAGE/usr/local/bin/rgslide-ui.bin"
+sudo tee "$STAGE/usr/local/bin/rgslide-ui" >/dev/null <<'EOF'
+#!/bin/sh
+export SDL_VIDEODRIVER=kmsdrm
+export SDL_KMSDRM_DEVICE_INDEX=1
+export SDL_AUDIODRIVER=alsa
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+exec /usr/local/bin/rgslide-ui.bin "$@"
+EOF
+sudo chmod 0755 "$STAGE/usr/local/bin/rgslide-ui"
+
+[ -f "$ROOT_DIR/tools/es-sounds/nav.wav" ] && \
+    sudo install -m 0644 "$ROOT_DIR/tools/es-sounds/nav.wav" "$STAGE/usr/share/rgslide/sounds/nav.wav"
+
+echo "[build-rootfs] 5/6 installing Stage 2 systemd units, daemons, and console overlay..."
+sudo "$ROOT_DIR/mainline/systemd/install-userdata.sh" "$STAGE"
+
+# Apply device-specific overrides (e.g. RG406H/RG476H autoconfig or display defaults)
+if [ -d "$DEV_DIR/overlay" ]; then
+    sudo cp -a "$DEV_DIR/overlay/." "$STAGE/"
+fi
+
+# Populate console user directories (ES-DE, settings, RetroArch, SDL GameControllerDB)
+HDIR="$STAGE/home/console"
+sudo install -d "$HDIR/ROMs/settings" "$HDIR/ROMs/ports" \
+    "$HDIR/ES-DE/custom_systems" "$HDIR/.config/retroarch" "$HDIR/.config/SDL-GameControllerDB"
+sudo cp -a "$STAGE/usr/share/rgslide/settings/"*.sh "$HDIR/ROMs/settings/"
+sudo chmod 0755 "$HDIR/ROMs/settings/"*.sh
+sudo cp -a "$STAGE/usr/share/rgslide/ports/rgslide-gamecontrollerdb.txt" \
+    "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
+sudo chmod 0644 "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
+[ -d "$STAGE/opt/retroarch/share/assets" ] && \
+    sudo ln -sfn /opt/retroarch/share/assets "$HDIR/.config/retroarch/assets"
+sudo ln -sfn /home/console/ROMs "$HDIR/roms"
+sudo ln -sfn /home/console/ROMs "$STAGE/roms"
+
+sudo tee "$HDIR/ES-DE/custom_systems/es_find_rules.xml" >/dev/null <<'XML'
+<?xml version="1.0"?>
+<ruleList>
+    <emulator name="RETROARCH">
+        <rule type="staticpath">
+            <entry>/usr/local/bin/rgslide-mainline-retroarch</entry>
+            <entry>/usr/local/bin/rgslide-esde-retroarch</entry>
+        </rule>
+        <rule type="systempath">
+            <entry>retroarch</entry>
+        </rule>
+    </emulator>
+    <core name="RETROARCH">
+        <rule type="corepath">
+            <entry>/opt/retroarch/lib/libretro</entry>
+            <entry>/usr/lib/aarch64-linux-gnu/libretro</entry>
+            <entry>~/.config/retroarch/cores</entry>
+        </rule>
+    </core>
+</ruleList>
+XML
+
+sudo tee "$HDIR/ES-DE/custom_systems/es_systems.xml" >/dev/null <<'XML'
+<?xml version="1.0"?>
+<systemList>
+    <system>
+        <name>settings</name>
+        <fullname>RG Slide Settings</fullname>
+        <path>%ROMPATH%/settings</path>
+        <extension>.sh .SH</extension>
+        <command>/bin/sh %ROM%</command>
+        <platform>pc</platform>
+        <theme>tools</theme>
+    </system>
+    <system>
+        <name>ports</name>
+        <fullname>Ports</fullname>
+        <path>%ROMPATH%/ports</path>
+        <extension>.sh .SH</extension>
+        <command>/bin/sh %ROM%</command>
+        <platform>pc</platform>
+        <theme>ports</theme>
+    </system>
+</systemList>
+XML
+
+sudo chown -R 1000:1000 "$HDIR/ROMs" "$HDIR/ES-DE" "$HDIR/.config"
+
+# Default wpa_supplicant config for wlan0
+sudo install -d -m 0755 "$STAGE/etc/wpa_supplicant"
+sudo tee "$STAGE/etc/wpa_supplicant/wpa_supplicant-nl80211-wlan0.conf" >/dev/null <<'EOF'
+ctrl_interface=DIR=/run/wpa_supplicant GROUP=sudo
+update_config=1
+EOF
+sudo chmod 0600 "$STAGE/etc/wpa_supplicant/wpa_supplicant-nl80211-wlan0.conf"
+
+# Ensure system directories are root-owned and zero Stage 1 paths exist
+sudo chown -R 0:0 "$STAGE/lib/modules/$KREL" "$STAGE/usr/local" "$STAGE/usr/share/rgslide" \
+    "$STAGE/etc/asound.conf" "$STAGE/etc/default/rgslide-display" \
+    "$STAGE/etc/rgslide-fan.conf" "$STAGE/etc/retroarch.cfg" \
+    "$STAGE/etc/rgslide-mainline-retroarch.cfg" 2>/dev/null || true
+
+if [ -e "$STAGE/opt/android" ] || [ -e "$STAGE/opt/hybris" ]; then
+    echo "[build-rootfs] ERROR: Stage 1 /opt/android or /opt/hybris found in Stage 2 stage!" >&2
+    exit 1
+fi
+
+echo "[build-rootfs] 6/6 creating ext4 image $IMG ($SIZE)..."
+rm -f "$IMG"
+truncate -s "$SIZE" "$IMG"
+sudo mkfs.ext4 -q -F -L rgslide-root -d "$STAGE" "$IMG"
+sudo chown "$(id -u):$(id -g)" "$IMG"
+ls -lh "$IMG"
+echo "[build-rootfs] DONE: $IMG"

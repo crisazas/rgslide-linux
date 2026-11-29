@@ -1,0 +1,5 @@
+# RG Slide display refresh rate preference (read by rgslide-mainline-refresh).
+#   REFRESH=60    60 Hz in ES-DE and RetroArch
+#   REFRESH=120   120 Hz in ES-DE and RetroArch
+#   REFRESH=auto  120 Hz in ES-DE, 60 Hz in RetroArch
+REFRESH=120

@@ -40,6 +40,8 @@ mainline/
 ./mainline/scripts/build-kernel.sh
 ./mainline/scripts/build-modules.sh
 ./mainline/scripts/pack-boot.sh
+./mainline/scripts/build-rootfs.sh
+./mainline/scripts/build-release.sh v1.0.0-rc1
 ```
 
 ## Bring-Up Roadmap & Status
