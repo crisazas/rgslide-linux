@@ -27,7 +27,13 @@ if [ ! -x "$PM_DIR/pugwash" ]; then
     sudo -n mkdir -p "$TOOLS_DIR" 2>/dev/null || mkdir -p "$TOOLS_DIR"
     sudo -n chown console:console "$TOOLS_DIR" 2>/dev/null || true
     tmpzip="$(mktemp /tmp/PortMaster.XXXXXX.zip)"
-    if curl -fsSL "$PM_ZIP_URL" -o "$tmpzip"; then
+    if ! curl -fsSL "$PM_ZIP_URL" -o "$tmpzip"; then
+        # If system clock has not synced yet after Wi-Fi connect, nudge NTP and retry once.
+        sudo -n systemctl restart systemd-timesyncd 2>/dev/null || true
+        sleep 2
+        curl -fsSL "$PM_ZIP_URL" -o "$tmpzip" || true
+    fi
+    if [ -s "$tmpzip" ]; then
         unzip -q -o "$tmpzip" -d "$TOOLS_DIR"
         chmod +x "$PM_DIR/pugwash" "$PM_DIR/PortMaster.sh" 2>/dev/null || true
     fi

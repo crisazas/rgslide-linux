@@ -19,7 +19,7 @@ DEV_DIR="$ROOT_DIR/devices/$DEVICE"
 KV="${KV:-6.18.60}"
 KREL="${KREL:-${KV}-rgslide-m0}"
 IMG="${1:-$OUT_MAIN/rootfs-mainline-${DEVICE}.ext4}"
-SIZE="${SIZE:-2600M}"
+SIZE="${SIZE:-4096M}"
 MIRROR="${MIRROR:-http://deb.debian.org/debian}"
 
 BASE_DIR="$OUT_MAIN/base-rootfs"
@@ -28,19 +28,23 @@ WIFI_FW_DIR="${WIFI_FW_DIR:-$ROOT_DIR/out/wifi-fw}"
 BT_INIT_BIN="${BT_INIT_BIN:-$ROOT_DIR/out/bt/bt-init}"
 ESDE_SRC="${ESDE_SRC:-$ROOT_DIR/out/esde-root/opt/es-de}"
 RA_STAGE_SRC="${RA_STAGE_SRC:-$ROOT_DIR/out/retroarch-stage/opt/retroarch}"
+LIBRETRO_CORES_DIR="${LIBRETRO_CORES_DIR:-$OUT_MAIN/libretro-cores}"
+LIBRETRO_INFO_DIR="${LIBRETRO_INFO_DIR:-$OUT_MAIN/libretro-info}"
 EXTRA_CORES_DIR="${EXTRA_CORES_DIR:-$ROOT_DIR/out/extra-cores}"
 EXTRA_CORES_INFO_DIR="${EXTRA_CORES_INFO_DIR:-$ROOT_DIR/out/extra-cores-info}"
+PORTMASTER_ZIP="${PORTMASTER_ZIP:-$OUT_MAIN/downloads/PortMaster.zip}"
 RA_EXTRA_LIBS="${RA_EXTRA_LIBS:-$ROOT_DIR/out/ra-extra-libs/usr/lib/aarch64-linux-gnu}"
 RA_ASSETS_SRC="${RA_ASSETS_SRC:-$ROOT_DIR/out/ra-assets-x/usr/share/libretro/assets}"
 
 UI_BIN="$ROOT_DIR/out/rgslide-ui.lang"
 [ -x "$UI_BIN" ] || UI_BIN="$ROOT_DIR/out/rgslide-ui"
 
-MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved openssh-server \
-  wpasupplicant iw rfkill bluez alsa-utils kmod udev dbus usbutils pciutils \
-  iproute2 iputils-ping ca-certificates locales sudo vim-tiny htop curl unzip \
-  e2fsprogs python3 libegl1 libgles2 libgl1-mesa-dri libgbm1 libdrm2 \
-  mesa-utils kmscube libsdl2-2.0-0 libsdl2-mixer-2.0-0 libsdl2-image-2.0-0 \
+MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved systemd-timesyncd \
+  openssh-server wpasupplicant iw rfkill bluez alsa-utils kmod udev dbus \
+  usbutils pciutils iproute2 iputils-ping ca-certificates locales sudo \
+  vim-tiny htop curl unzip xmlstarlet e2fsprogs python3 python3-requests \
+  python3-pil libegl1 libgles2 libgl1-mesa-dri libgbm1 libdrm2 mesa-utils \
+  kmscube libsdl2-2.0-0 libsdl2-mixer-2.0-0 libsdl2-image-2.0-0 \
   libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl2-gfx-1.0-0 libopenal1 \
   libvorbisfile3 libmodplug1 libopusfile0 libtheora0 fonts-noto-core \
   fonts-dejavu-core libinih1 libavcodec61 libavfilter10 libavformat61 \
@@ -65,7 +69,9 @@ umnt_base() {
     done
 }
 
-if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || [ ! -x "$BASE_DIR/usr/bin/amixer" ]; then
+if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
+   [ ! -x "$BASE_DIR/usr/bin/amixer" ] || [ ! -x "$BASE_DIR/usr/lib/systemd/systemd-timesyncd" ] || \
+   [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ]; then
     trap umnt_base EXIT
     if [ "${REBUILD_BASE:-0}" = "1" ]; then
         sudo rm -rf "$BASE_DIR"
@@ -121,7 +127,7 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || [
         echo "console:console" | chpasswd
         echo "root:root" | chpasswd
         ssh-keygen -A >/dev/null 2>&1 || true
-        systemctl enable systemd-networkd ssh getty@ttyGS0 >/dev/null 2>&1 || true
+        systemctl enable systemd-networkd systemd-timesyncd ssh getty@ttyGS0 >/dev/null 2>&1 || true
     '
     printf 'console ALL=(ALL) NOPASSWD:ALL\n' | sudo tee "$BASE_DIR/etc/sudoers.d/console" >/dev/null
     sudo chmod 440 "$BASE_DIR/etc/sudoers.d/console"
@@ -200,6 +206,8 @@ else
 fi
 [ -d "$EXTRA_CORES_DIR" ] && sudo cp -a "$EXTRA_CORES_DIR/"*.so "$STAGE/opt/retroarch/lib/libretro/" 2>/dev/null || true
 [ -d "$EXTRA_CORES_INFO_DIR" ] && sudo cp -a "$EXTRA_CORES_INFO_DIR/"*.info "$STAGE/opt/retroarch/info/" 2>/dev/null || true
+[ -d "$LIBRETRO_CORES_DIR" ] && sudo cp -a "$LIBRETRO_CORES_DIR/"*_libretro.so "$STAGE/opt/retroarch/lib/libretro/" 2>/dev/null || true
+[ -d "$LIBRETRO_INFO_DIR" ] && sudo cp -a "$LIBRETRO_INFO_DIR/"*.info "$STAGE/opt/retroarch/info/" 2>/dev/null || true
 if [ -d "$RA_EXTRA_LIBS" ]; then
     sudo install -d "$STAGE/opt/retroarch/lib"
     sudo cp -a "$RA_EXTRA_LIBS/." "$STAGE/opt/retroarch/lib/"
@@ -263,6 +271,11 @@ sudo chmod 0755 "$HDIR/ROMs/settings/"*.sh
 sudo cp -a "$STAGE/usr/share/rgslide/ports/PortMaster.sh" "$HDIR/ROMs/ports/PortMaster.sh"
 sudo chmod 0755 "$HDIR/ROMs/ports/PortMaster.sh"
 sudo install -d -o 1000 -g 1000 "$STAGE/opt/tools"
+if [ -f "$PORTMASTER_ZIP" ]; then
+    sudo unzip -q -o "$PORTMASTER_ZIP" -d "$STAGE/opt/tools"
+    sudo chmod +x "$STAGE/opt/tools/PortMaster/pugwash" "$STAGE/opt/tools/PortMaster/PortMaster.sh" 2>/dev/null || true
+    sudo chown -R 1000:1000 "$STAGE/opt/tools"
+fi
 if [ -d "$ROOT_DIR/out/roms-libres" ]; then
     sudo cp -a "$ROOT_DIR/out/roms-libres/." "$HDIR/ROMs/"
 fi
@@ -324,7 +337,9 @@ sudo tee "$HDIR/ES-DE/custom_systems/es_systems.xml" >/dev/null <<'XML'
 </systemList>
 XML
 
-sudo chown -R 1000:1000 "$HDIR/ROMs" "$HDIR/ES-DE" "$HDIR/.config"
+sudo chown -R 1000:1000 "$HDIR/ROMs" "$HDIR/ES-DE" "$HDIR/.config" \
+    "$STAGE/opt/retroarch/config" "$STAGE/opt/retroarch/saves" \
+    "$STAGE/opt/retroarch/states" "$STAGE/opt/retroarch/system" 2>/dev/null || true
 
 # Default wpa_supplicant config for wlan0
 sudo install -d -m 0755 "$STAGE/etc/wpa_supplicant"

@@ -1,0 +1,4 @@
+# Expose the FT8201P touchscreen as ID_INPUT_MOUSE in addition to
+# ID_INPUT_TOUCHSCREEN so RetroArch's udev input driver registers it as an
+# absolute pointer device ("Mouse/Touch #0 (ABS)") without a custom fork.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="generic ft5x06*", ENV{ID_INPUT_MOUSE}="1"

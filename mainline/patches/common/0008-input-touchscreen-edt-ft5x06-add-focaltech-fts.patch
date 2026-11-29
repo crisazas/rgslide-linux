@@ -6,7 +6,9 @@ The RG Slide stock DT describes its in-cell FT8201P touchscreen as
 "focaltech,reset-gpio" (active-high run), and "focaltech,display-coords".
 
 Map "focaltech,fts" to edt_ft8201_data, enable the optional vdd regulator and
-focaltech,power-gpio, pulse focaltech,reset-gpio, and honor display-coords.
+focaltech,power-gpio, pulse focaltech,reset-gpio, and honor focaltech,display-coords
+so ABS_MT_POSITION_X/Y and ABS_X/Y report the actual panel bounds (0..1279 x 0..959)
+instead of the GENERIC_FT 0..65535 fallback.
 
 --- a/drivers/input/touchscreen/edt-ft5x06.c
 +++ b/drivers/input/touchscreen/edt-ft5x06.c
@@ -42,7 +44,28 @@ focaltech,power-gpio, pulse focaltech,reset-gpio, and honor display-coords.
  	tsdata->reset_gpio = devm_gpiod_get_optional(&client->dev,
  						     "reset", GPIOD_OUT_HIGH);
  	if (IS_ERR(tsdata->reset_gpio)) {
-@@ -1527,6 +1552,7 @@
+@@ -1322,6 +1347,20 @@
+ 	input_set_abs_params(input, ABS_MT_POSITION_Y,
+ 			     0, tsdata->num_y * 64 - 1, 0, 0);
+ 
++	if (of_device_is_compatible(client->dev.of_node, "focaltech,fts")) {
++		u32 coords[4];
++
++		if (!device_property_read_u32_array(&client->dev,
++						    "focaltech,display-coords",
++						    coords, 4) &&
++		    coords[2] > coords[0] && coords[3] > coords[1]) {
++			input_set_abs_params(input, ABS_MT_POSITION_X,
++					     coords[0], coords[2], 0, 0);
++			input_set_abs_params(input, ABS_MT_POSITION_Y,
++					     coords[1], coords[3], 0, 0);
++		}
++	}
++
+ 	touchscreen_parse_properties(input, true, &tsdata->prop);
+ 
+ 	error = input_mt_init_slots(input, tsdata->max_support_points,
+@@ -1527,6 +1566,7 @@
  	/* Note focaltech vendor prefix for compatibility with ft6236.c */
  	{ .compatible = "focaltech,ft6236", .data = &edt_ft6236_data },
  	{ .compatible = "focaltech,ft8201", .data = &edt_ft8201_data },
