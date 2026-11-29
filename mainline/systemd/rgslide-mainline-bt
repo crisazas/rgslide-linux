@@ -1,0 +1,70 @@
+#!/bin/sh
+# Stage 2 (Linux 6.18+) Marlin3 SDIO Bluetooth bring-up for Anbernic RG Slide.
+# Uses SDIO sprdbt_tty (/dev/ttyBT0) + rgslide-bt-init (PSKey/RF VSCs) + native
+# btattach -P h4 (kernel 6.18 already includes the Marlin3 link-policy patch).
+set -eu
+
+[ -f /etc/default/rgslide-bt ] && . /etc/default/rgslide-bt
+
+i=0
+while [ "$i" -lt 60 ] && ! grep -q '^wcn_bsp ' /proc/modules; do
+    sleep 1
+    i=$((i + 1))
+done
+grep -q '^wcn_bsp ' /proc/modules || { echo "rgslide-mainline-bt: wcn_bsp not loaded" >&2; exit 1; }
+
+grep -q '^sprdbt_tty ' /proc/modules || modprobe sprdbt_tty || exit 1
+modprobe hidp 2>/dev/null || true
+
+i=0
+while [ "$i" -lt 30 ] && [ ! -e /dev/ttyBT0 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+[ -e /dev/ttyBT0 ] || { echo "rgslide-mainline-bt: /dev/ttyBT0 missing" >&2; exit 1; }
+
+# Ensure Bluetooth rfkill is unblocked without forcing a 0->1 cycle if already on.
+R=""
+for r in /sys/class/rfkill/rfkill*; do
+    [ -f "$r/type" ] || continue
+    if [ "$(cat "$r/type" 2>/dev/null)" = "bluetooth" ]; then
+        R="$r"
+        break
+    fi
+done
+if [ -n "$R" ] && [ "$(cat "$R/state" 2>/dev/null || echo 0)" != "1" ]; then
+    echo 1 > "$R/state"
+    sleep 1
+fi
+
+H="$(md5sum /etc/machine-id | cut -c1-10)"
+ADDR="$(echo "02$H" | sed 's/../&:/g; s/:$//')"
+[ -n "${BDADDR:-}" ] && ADDR="$BDADDR"
+
+timeout -k 5 30 /usr/local/sbin/rgslide-bt-init \
+    -d /dev/ttyBT0 \
+    -p /usr/lib/firmware/bt_configure_pskey.ini \
+    -r /usr/lib/firmware/bt_configure_rf.ini \
+    -a "$ADDR"
+
+# Bring up hci0 and bluetooth.service once btattach registers the adapter.
+(
+    j=0
+    while [ "$j" -lt 30 ] && [ ! -e /sys/class/bluetooth/hci0 ]; do
+        sleep 1
+        j=$((j + 1))
+    done
+    [ -e /sys/class/bluetooth/hci0 ] || exit 0
+    timeout 15 btmgmt --index 0 power on >/dev/null 2>&1 || true
+    systemctl start --no-block bluetooth.service >/dev/null 2>&1 || true
+    k=0
+    while [ "$k" -lt 20 ] && ! timeout 5 bluetoothctl show 2>/dev/null | grep -q '^Controller'; do
+        sleep 1
+        k=$((k + 1))
+    done
+    timeout 10 bluetoothctl power on >/dev/null 2>&1 || true
+    timeout 10 bluetoothctl pairable off >/dev/null 2>&1 || true
+    timeout 10 bluetoothctl discoverable off >/dev/null 2>&1 || true
+) &
+
+exec btattach -B /dev/ttyBT0 -P h4

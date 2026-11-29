@@ -1,0 +1,198 @@
+From: rgslide-linux <mainline@rgslide.local>
+Subject: [PATCH] sprdbt_tty: switch transport from PCIe DMA to SDIO (ch 3/17)
+
+Anbernic RG Slide (ums9620_2h10) wires the Unisoc Marlin3 WCN chip over SDIO,
+not PCIe. Switch sprdbt_tty from HW_TYPE_PCIE DMA channels to HW_TYPE_SDIO
+channels 3 (TX) and 17 (RX) with 4-byte SDIOHAL_PUB_HEAD_RSV headers, matching
+the stock RG Slide tty-sdio driver.
+
+--- a/tty-pcie/tty.h
++++ b/tty-pcie/tty.h
+@@ -24,15 +24,15 @@
+     char *name;
+ };
+ 
+-#define BT_TX_CHANNEL0    1
++#define BT_TX_CHANNEL0    3
+ #define BT_TX_CHANNEL1    4
+-#define BT_RX_CHANNEL     2
++#define BT_RX_CHANNEL     17
+ #define BT_TX_INOUT    1
+ #define BT_RX_INOUT     0
+ #define BT_TX_POOL_SIZE0   64  // the max buffer is 64
+ #define BT_TX_POOL_SIZE1   64
+ #define BT_RX_POOL_SIZE   1
+-#define BT_SDIO_HEAD_LEN   0
++#define BT_SDIO_HEAD_LEN   4
+ #define BT_RX_MAX_NUM 4
+ #define BT_RX_DMA_SIZE 2048
+ 
+--- a/tty-pcie/tty.c
++++ b/tty-pcie/tty.c
+@@ -271,7 +271,9 @@
+     sdio_buf = (unsigned char *)head->buf;
+     bt_wakeup_host();
+ 
+-    len_send = head->len;
++    len_send = (((unsigned int)sdio_buf[2] & 0x7f) << 9) |
++               ((unsigned int)sdio_buf[1] << 1) |
++               ((unsigned int)sdio_buf[0] >> 7);
+ 
+     BT_VER("%s() channel: %d, num: %d\n", __func__, chn, num);
+     BT_VER("%s() ---mtty receive channel= %d, len_send = %d\n", __func__, chn, len_send);
+@@ -322,7 +324,7 @@
+             return -ENOMEM;
+         }
+ 
+-        memcpy(rx->head->buf, head->buf, rx->head->len);
++        memcpy(rx->head->buf, (unsigned char *)head->buf + BT_SDIO_HEAD_LEN + ret, rx->head->len);
+         sprdwcn_bus_push_list(chn, head, tail, num);
+         //mutex_lock(&mtty_dev->rw_mutex);
+         BT_VER("mtty over load push %d -> %d, channel: %d len: %d\n",
+@@ -349,14 +351,8 @@
+              __func__, chn, head, tail, num, mtty_dev, mtty_dev->pdev);
+     pos = head;
+     BT_VER("mtty_close mtty_dev->state = %d !\n", mtty_dev->state);
+-    for (i = 0; i < num; i++, pos = pos->next) {
+-        struct device *dm = &mtty_dev->pdev->dev;
+-        if ((mtty_dev->state == MTTY_STATE_CLOSE) || (pos == NULL)) {
+-            pr_err("mtty_tx_cb error, return\n");
+-            up(&sem_id);
+-            return -1;
+-        }
+-        dma_free_coherent(dm, pos->len, (void *)pos->buf, head->phy);
++    for (i = 0; i < num && pos != NULL; i++, pos = pos->next) {
++        kfree(pos->buf);
+         pos->buf = NULL;
+     }
+     if ((sprdwcn_bus_list_free(chn, head, tail, num)) == 0)
+@@ -376,26 +372,24 @@
+ 
+ mchn_ops_t bt_rx_ops = {
+     .channel = BT_RX_CHANNEL,
+-    .hif_type = HW_TYPE_PCIE,
++    .hif_type = HW_TYPE_SDIO,
+     .inout = BT_RX_INOUT,
+     .pool_size = 1,//BT_RX_POOL_SIZE,
+     .pop_link = mtty_rx_cb,
+-    .push_link = rx_push
+ };
+ 
+ mchn_ops_t bt_tx_ops0 = {
+     .channel = BT_TX_CHANNEL0,
+-    .hif_type = HW_TYPE_PCIE,
++    .hif_type = HW_TYPE_SDIO,
+     .inout = BT_TX_INOUT,
+     .pool_size = BT_TX_POOL_SIZE0,
+     .cb_in_irq = 0,
+-    .max_pending = 16,
+     .pop_link = mtty_tx_cb,
+ };
+ 
+ mchn_ops_t bt_tx_ops1 = {
+     .channel = BT_TX_CHANNEL1,
+-    .hif_type = HW_TYPE_PCIE,
++    .hif_type = HW_TYPE_SDIO,
+     .inout = BT_TX_INOUT,
+     .pool_size = BT_TX_POOL_SIZE1,
+     .pop_link = mtty_tx_cb,
+@@ -434,9 +428,6 @@
+     sitm_ini();
+     ret = start_marlin(MARLIN_BLUETOOTH);
+     pr_info("mtty_open power on state ret = %d!\n", ret);
+-    sprdwcn_bus_chn_init(&bt_rx_ops);
+-    sprdwcn_bus_chn_init(&bt_tx_ops0);
+-    mtty_dma_buf_alloc(BT_RX_CHANNEL, BT_RX_DMA_SIZE, BT_RX_MAX_NUM);
+     pr_info("mtty_open device success!\n");
+ 
+     return 0;
+@@ -445,7 +436,6 @@
+ static void mtty_close(struct tty_struct *tty, struct file *filp)
+ {
+     struct mtty_device *mtty = NULL;
+-    mtty_dma_buf_free(BT_RX_MAX_NUM);
+     if (tty == NULL) {
+         pr_err("mtty close input tty is NULL!\n");
+         return;
+@@ -459,9 +449,7 @@
+     mutex_lock(&mtty->stat_mutex);
+     mtty->state = MTTY_STATE_CLOSE;
+     mutex_unlock(&mtty->stat_mutex);
+-    sprdwcn_bus_chn_deinit(&bt_rx_ops);
+-    sprdwcn_bus_chn_deinit(&bt_tx_ops0);
+     sitm_cleanup();
+     pr_info("mtty_close device success !\n");
+ }
+ 
+@@ -471,29 +459,19 @@
+     int num = 1;
+     mbuf_t *tx_head = NULL;
+     mbuf_t *tx_tail = NULL;
++    unsigned char *block = NULL;
++
++    block = kzalloc(count + BT_SDIO_HEAD_LEN, GFP_KERNEL);
++    if (!block)
++        return -ENOMEM;
++    memcpy(block + BT_SDIO_HEAD_LEN, buf, count);
+ 
+     down(&sem_id);
+     if (!sprdwcn_bus_list_alloc(BT_TX_CHANNEL0, &tx_head, &tx_tail, &num)) {
+         int ret = 0;
+-        struct device *dm = &mtty_dev->pdev->dev;
+         BT_VER("%s() sprdwcn_bus_list_alloc() success tx_head %p tx_tail %p num %d mtty_dev->tty->dev %p\n",
+                 __func__, tx_head, tx_tail, num, mtty_dev->tty->dev);
+-        if ((ret = dma_set_mask(dm, DMA_BIT_MASK(64)))) {
+-            printk(KERN_ERR "dma_set_mask err ret %d\n", ret);
+-            if ((ret = dma_set_coherent_mask(dm, DMA_BIT_MASK(64)))) {
+-                printk(KERN_ERR "dma_set_coherent_mask err ret %d\n", ret);
+-                return -ENOMEM;
+-            }
+-        }
+-        tx_head->buf = (unsigned char *)dma_alloc_coherent(dm, count, (dma_addr_t *)(&(tx_head->phy)), GFP_DMA);
+-
+-        if(!tx_head->buf)
+-        {
+-            pr_err("%s:line:%d dma_alloc_coherent err dev %p count %d phy %p\n",
+-                    __func__, __LINE__, mtty_dev->tty->dev, count, &(tx_head->phy));
+-            return -ENOMEM;
+-        }
+-        memcpy(tx_head->buf, buf, count);
++        tx_head->buf = block;
+         tx_head->len = count;
+         tx_head->next = NULL;
+         /*packer type 0, subtype 0*/
+@@ -502,7 +480,7 @@
+         BT_VER("%s sprdwcn_bus_push_list ret: %d --\n", __func__, ret);
+         if (ret)
+         {
+-            dma_free_coherent(dm, count, (void *)tx_head->buf, tx_head->phy);
++            kfree(tx_head->buf);
+             tx_head->buf = NULL;
+             sprdwcn_bus_list_free(BT_TX_CHANNEL0, tx_head, tx_tail, num);
+             up(&sem_id);
+@@ -515,6 +493,7 @@
+         }
+     } else {
+         pr_err("%s:%d sprdwcn_bus_list_alloc fail\n", __func__, __LINE__);
++        kfree(block);
+         up(&sem_id);
+         return -ENOMEM;
+     }
+@@ -771,6 +750,8 @@
+     rfkill_bluetooth_init(pdev);
+     bluesleep_init();
+     atomic_notifier_chain_register(&wcn_reset_notifier_list,&bluetooth_reset_block);
++    sprdwcn_bus_chn_init(&bt_rx_ops);
++    sprdwcn_bus_chn_init(&bt_tx_ops0);
+ 
+     return 0;
+ }
+@@ -779,6 +760,8 @@
+ {
+     struct mtty_device *mtty = platform_get_drvdata(pdev);
+     pr_err("mtty remove mod start\n");
++    sprdwcn_bus_chn_deinit(&bt_rx_ops);
++    sprdwcn_bus_chn_deinit(&bt_tx_ops0);
+     mtty_tty_driver_exit(mtty);
+     kfree(mtty->port0);
+     kfree(mtty->port1);

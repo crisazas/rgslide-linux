@@ -57,16 +57,16 @@ No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker6
   - Internal stereo speaker audio via AGDSP + VBC v4 + UMP9620 codec (`sprd_audio`, `rgslide-mainline-audio`) and low-latency (~42 ms) `rgslide-mainline-audiod`.
   - Active-cooling PWM fan (`0007-pwm-sprd-qogirn6pro-regs-shift.patch` fixing `regs_shift=14` channel stride + active-low duty + `GPIO_121` power enable) with 8 presets (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) in the on-screen panel (`rgslide-ui`) and instant shutoff on slider close (`rgslide-mainline-sleepd`).
   - Battery fuel gauge (`sc27xx-fgu`), charger (`aw32257`), and `s2idle` suspend + `/dev/rtc0` wake.
-* **Networking:**
+* **Networking & Bluetooth:**
   - Marlin3 SDIO Wi-Fi 2.4 / 5 GHz (`wcn_bsp` + `sprd_wlan_combo`, managed by `rgslide-mainline-wpa.service`).
+  - **Bluetooth 5.0 (`hci0` + `hidp` + `bluetoothd`):** Patched SDIO `sprdbt_tty` (`0001-sprdbt-tty-sdio-transport.patch`, SDIO channels 3/17 + 4-byte `bus_puh_t` header) + `rgslide-bt-init` + native `btattach -P h4` via `rgslide-mainline-bt.service` (verified cold-boot & live scanning).
   - USB Gadget ECM (`10.55.0.2/24` + SSH) and ACM serial console (`/dev/ttyACM0`).
 
 ### Known Limitations & In-Progress Work
 
-* **Bluetooth (`hci0`) on 6.18:** `sprdbt_tty.ko` loads and creates `/dev/ttyBT0`, but safe `rgslide-bt-init` / `rgslide-bt-proxy` systemd integration (without toggling `rfkill0`) is still pending verification.
 * **Hardware Video Decoder (VPU):** No upstream V4L2 driver exists for Unisoc T820 VSP; video playback and libretro cores decode in software.
 * **USB-C DisplayPort / HDMI Alt Mode:** Untested on Linux 6.18.
-* **Standalone 6.18 BROM Release Image:** Kernel, modules, and systemd services are built and installed reproducibly onto Debian 13 `userdata`; a unified single-archive BROM release image for 6.18 is the next milestone after Bluetooth parity.
+* **Standalone 6.18 BROM Release Image:** Kernel, modules, and systemd services are built and installed reproducibly onto Debian 13 `userdata` via `mainline/systemd/install-userdata.sh`; packaging a single-archive BROM release image for 6.18 is the next milestone.
 
 ---
 

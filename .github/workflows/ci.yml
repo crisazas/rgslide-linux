@@ -94,8 +94,8 @@ jobs:
       - name: Cross-compile Linux 6.18.60 arm64 Image + Image.lk
         run: ./mainline/scripts/build-kernel.sh
 
-      - name: Build out-of-tree rgslide_joypad.ko module
-        run: ./mainline/scripts/build-modules.sh rgslide_joypad
+      - name: Build out-of-tree rgslide_joypad.ko + SDIO sprdbt_tty.ko modules
+        run: ./mainline/scripts/build-modules.sh rgslide_joypad wcn_bsp sprdbt_tty
 
       - name: Pack and verify Android boot v4 image
         run: |

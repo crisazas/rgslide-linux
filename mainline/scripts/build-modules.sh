@@ -77,6 +77,10 @@ for m in $MODS; do
             for p in "$ROOT_DIR"/mainline/patches/modem/*.patch; do
                 [ -f "$p" ] && patch -d "$MOD_BUILD/sprd_modem" -p1 -s < "$p"
             done
+        elif [ "$m" = "sprdbt_tty" ]; then
+            for p in "$ROOT_DIR"/mainline/patches/bt/*.patch; do
+                [ -f "$p" ] && patch -d "$MOD_BUILD/sprdbt_tty" -p1 -s < "$p"
+            done
         fi
     fi
     if [ "$m" != "rgslide_joypad" ]; then

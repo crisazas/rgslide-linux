@@ -1,0 +1,15 @@
+[Unit]
+Description=RG Slide Mainline Bluetooth (Marlin3 SDIO H4 -> hci0)
+ConditionKernelVersion=>=6.0
+After=rgslide-mainline-modules.service
+Wants=rgslide-mainline-modules.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rgslide-mainline-bt
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target
