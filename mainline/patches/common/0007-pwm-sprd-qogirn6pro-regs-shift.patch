@@ -12,7 +12,7 @@ pwm-3 permanently disabled and preventing PWM fan speed regulation.
 
 --- a/drivers/pwm/pwm-sprd.c
 +++ b/drivers/pwm/pwm-sprd.c
-@@ -11,6 +11,7 @@
+@@ -10,6 +10,7 @@
  #include <linux/mod_devicetable.h>
  #include <linux/module.h>
  #include <linux/platform_device.h>
@@ -28,7 +28,7 @@ pwm-3 permanently disabled and preventing PWM fan speed regulation.
  };
  
  static inline struct sprd_pwm_chip* sprd_pwm_from_chip(struct pwm_chip *chip)
-@@ -55,14 +57,14 @@
+@@ -55,7 +57,7 @@
  
  static u32 sprd_pwm_read(struct sprd_pwm_chip *spc, u32 hwid, u32 reg)
  {
@@ -37,7 +37,7 @@ pwm-3 permanently disabled and preventing PWM fan speed regulation.
  
  	return readl_relaxed(spc->base + offset);
  }
- 
+@@ -63,7 +65,7 @@
  static void sprd_pwm_write(struct sprd_pwm_chip *spc, u32 hwid,
  			   u32 reg, u32 val)
  {
@@ -46,7 +46,7 @@ pwm-3 permanently disabled and preventing PWM fan speed regulation.
  
  	writel_relaxed(val, spc->base + offset);
  }
-@@ -264,6 +266,9 @@
+@@ -266,6 +268,9 @@
  		return PTR_ERR(spc->base);
  
  	memcpy(spc->chn, chn, sizeof(chn));
@@ -56,7 +56,7 @@ pwm-3 permanently disabled and preventing PWM fan speed regulation.
  
  	chip->ops = &sprd_pwm_ops;
  
-@@ -276,8 +281,8 @@
+@@ -277,8 +282,8 @@
  }
  
  static const struct of_device_id sprd_pwm_of_match[] = {

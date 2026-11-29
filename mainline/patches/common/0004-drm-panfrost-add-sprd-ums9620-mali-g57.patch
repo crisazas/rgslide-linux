@@ -25,10 +25,11 @@ in UMP9620_POWER_PD_SW (0x201c) via the parent PMIC regmap.
  #include <linux/reset.h>
  #include <linux/platform_device.h>
  #include <linux/pm_domain.h>
-@@ -197,6 +203,163 @@
+@@ -197,6 +203,162 @@
  	return err;
  }
  
++
 +static unsigned int sprd_dvfs_index = 5;
 +module_param(sprd_dvfs_index, uint, 0444);
 +MODULE_PARM_DESC(sprd_dvfs_index, "Unisoc UMS9620 GPU DVFS index (3=384MHz, 4=512MHz, 5=680MHz, 6=850MHz)");
@@ -187,7 +188,7 @@ in UMP9620_POWER_PD_SW (0x201c) via the parent PMIC regmap.
  int panfrost_device_init(struct panfrost_device *pfdev)
  {
  	int err;
-@@ -230,11 +393,17 @@
+@@ -230,11 +392,17 @@
  		goto out_reset;
  	}
  
