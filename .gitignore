@@ -6,3 +6,5 @@ third_party/
 __pycache__/
 *.pyc
 initramfs/modules/*.ko
+
+.ssh_keys/
