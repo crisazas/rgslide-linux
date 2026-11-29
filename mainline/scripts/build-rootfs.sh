@@ -42,7 +42,7 @@ UI_BIN="$ROOT_DIR/out/rgslide-ui.lang"
 MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved systemd-timesyncd \
   openssh-server wpasupplicant iw rfkill bluez alsa-utils kmod udev dbus \
   usbutils pciutils iproute2 iputils-ping ca-certificates locales sudo \
-  vim-tiny htop curl unzip xmlstarlet e2fsprogs python3 python3-requests \
+  vim-tiny htop curl unzip zip xmlstarlet e2fsprogs python3 python3-requests \
   python3-pil libegl1 libgles2 libgl1-mesa-dri libgbm1 libdrm2 mesa-utils \
   kmscube libsdl2-2.0-0 libsdl2-mixer-2.0-0 libsdl2-image-2.0-0 \
   libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl2-gfx-1.0-0 libopenal1 \
@@ -71,7 +71,7 @@ umnt_base() {
 
 if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
    [ ! -x "$BASE_DIR/usr/bin/amixer" ] || [ ! -x "$BASE_DIR/usr/lib/systemd/systemd-timesyncd" ] || \
-   [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ]; then
+   [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ] || [ ! -x "$BASE_DIR/usr/bin/zip" ]; then
     trap umnt_base EXIT
     if [ "${REBUILD_BASE:-0}" = "1" ]; then
         sudo rm -rf "$BASE_DIR"
@@ -156,8 +156,9 @@ STAGE2_MODS=(
     # Display & Mali-G57 GPU (Panfrost + DPU R6P0)
     drm_kms_helper.ko drm_dma_helper.ko sprd-drm.ko
     drm_shmem_helper.ko gpu-sched.ko panfrost.ko
-    # Input & Touch
-    edt-ft5x06.ko rgslide_joypad.ko
+    # Input, Touch & BT/USB Gamepads
+    edt-ft5x06.ko rgslide_joypad.ko uhid.ko uinput.ko
+    led-class-multicolor.ko hid-playstation.ko hid-sony.ko hid-nintendo.ko xpad.ko
     # Mailbox, SIPC & CM4 Sensorhub IMU
     unisoc-mailbox.ko sprd-sipc-virt-bus.ko sprd_power_manager.ko
     sipc-core.ko spipe.ko sprd_modem_loader.ko
@@ -241,6 +242,10 @@ sudo chmod 0755 "$STAGE/usr/local/bin/rgslide-ui"
     sudo install -m 0644 "$ROOT_DIR/tools/es-sounds/nav.wav" "$STAGE/usr/share/rgslide/sounds/nav.wav"
 
 echo "[build-rootfs] 5/6 installing Stage 2 systemd units, daemons, and console overlay..."
+if [ -d "$OUT_MAIN/ra-autoconfig/udev" ]; then
+    sudo install -d "$STAGE/usr/share/rgslide/autoconfig"
+    sudo cp -a "$OUT_MAIN/ra-autoconfig/udev/"*.cfg "$STAGE/usr/share/rgslide/autoconfig/" 2>/dev/null || true
+fi
 sudo "$ROOT_DIR/mainline/systemd/install-userdata.sh" "$STAGE"
 
 # Apply device-specific overrides (e.g. RG406H/RG476H autoconfig or display defaults)
@@ -273,7 +278,14 @@ sudo chmod 0755 "$HDIR/ROMs/ports/PortMaster.sh"
 sudo install -d -o 1000 -g 1000 "$STAGE/opt/tools"
 if [ -f "$PORTMASTER_ZIP" ]; then
     sudo unzip -q -o "$PORTMASTER_ZIP" -d "$STAGE/opt/tools"
-    sudo chmod +x "$STAGE/opt/tools/PortMaster/pugwash" "$STAGE/opt/tools/PortMaster/PortMaster.sh" 2>/dev/null || true
+    sudo chmod +x "$STAGE/opt/tools/PortMaster/pugwash" \
+        "$STAGE/opt/tools/PortMaster/PortMaster.sh" \
+        "$STAGE/opt/tools/PortMaster/gptokeyb"* \
+        "$STAGE/opt/tools/PortMaster/oga_controls" \
+        "$STAGE/opt/tools/PortMaster/xdelta3"* \
+        "$STAGE/opt/tools/PortMaster/"*.aarch64 \
+        "$STAGE/opt/tools/PortMaster/runtimes/"*/*.aarch64 \
+        "$STAGE/opt/tools/PortMaster/utils/"*/*.aarch64 2>/dev/null || true
     sudo chown -R 1000:1000 "$STAGE/opt/tools"
 fi
 if [ -d "$ROOT_DIR/out/roms-libres" ]; then

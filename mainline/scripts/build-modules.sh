@@ -43,7 +43,7 @@ make -C "$SRC_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
 }
 
 if [ "$#" -eq 0 ]; then
-    echo "[mainline] building targeted in-tree (=m) modules (panfrost, sprd-drm, edt-ft5x06, DRM helpers)..."
+    echo "[mainline] building targeted in-tree (=m) modules (panfrost, sprd-drm, edt-ft5x06, uhid, uinput, gamepads)..."
     make -C "$SRC_DIR" O="$BUILD_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
         "${HOST_MAKE_ARGS[@]}" -j"$(nproc)" \
         drivers/gpu/drm/drm_kms_helper.ko \
@@ -52,7 +52,14 @@ if [ "$#" -eq 0 ]; then
         drivers/gpu/drm/scheduler/gpu-sched.ko \
         drivers/gpu/drm/panfrost/panfrost.ko \
         drivers/gpu/drm/sprd/sprd-drm.ko \
-        drivers/input/touchscreen/edt-ft5x06.ko >> "$BUILD_DIR/modules.log" 2>&1 || {
+        drivers/input/touchscreen/edt-ft5x06.ko \
+        drivers/hid/uhid.ko \
+        drivers/input/misc/uinput.ko \
+        drivers/leds/led-class-multicolor.ko \
+        drivers/hid/hid-playstation.ko \
+        drivers/hid/hid-sony.ko \
+        drivers/hid/hid-nintendo.ko \
+        drivers/input/joystick/xpad.ko >> "$BUILD_DIR/modules.log" 2>&1 || {
         tail -n 40 "$BUILD_DIR/modules.log" >&2
         exit 1
     }
@@ -73,7 +80,14 @@ if [ "$#" -eq 0 ]; then
         "$BUILD_DIR/drivers/gpu/drm/scheduler/gpu-sched.ko" \
         "$BUILD_DIR/drivers/gpu/drm/panfrost/panfrost.ko" \
         "$BUILD_DIR/drivers/gpu/drm/sprd/sprd-drm.ko" \
-        "$BUILD_DIR/drivers/input/touchscreen/edt-ft5x06.ko"; do
+        "$BUILD_DIR/drivers/input/touchscreen/edt-ft5x06.ko" \
+        "$BUILD_DIR/drivers/hid/uhid.ko" \
+        "$BUILD_DIR/drivers/input/misc/uinput.ko" \
+        "$BUILD_DIR/drivers/leds/led-class-multicolor.ko" \
+        "$BUILD_DIR/drivers/hid/hid-playstation.ko" \
+        "$BUILD_DIR/drivers/hid/hid-sony.ko" \
+        "$BUILD_DIR/drivers/hid/hid-nintendo.ko" \
+        "$BUILD_DIR/drivers/input/joystick/xpad.ko"; do
         if [ -f "$ko" ]; then
             cp "$ko" "$MOD_OUT/$KREL/extra/"
             aarch64-linux-gnu-strip --strip-debug "$MOD_OUT/$KREL/extra/$(basename "$ko")"

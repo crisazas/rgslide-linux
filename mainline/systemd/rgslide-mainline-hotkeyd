@@ -111,8 +111,62 @@ def session():
         return ""
 
 
+def esde_running():
+    return (
+        subprocess.run(
+            ["pgrep", "-x", "es-de"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    )
+
+
+def recover_esde(reason):
+    log(f"global recovery -> returning to ES-DE ({reason})")
+    for proc in (
+        "retroarch", "pugwash", "rgslide-ui.bin", "rgslide-ui",
+        "gptokeyb2", "gptokeyb", "love.aarch64", "gmloadernext.aarch64",
+    ):
+        subprocess.run(
+            ["pkill", "-TERM", "-x", proc],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    time.sleep(0.4)
+    for proc in ("gptokeyb2", "gptokeyb", "pugwash"):
+        subprocess.run(
+            ["pkill", "-9", "-x", proc],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    if os.path.exists("/usr/local/sbin/rgslide-mainline-refresh"):
+        subprocess.run(
+            ["/usr/local/sbin/rgslide-mainline-refresh", "es"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    try:
+        with open(os.path.join(RUN_DIR, "session"), "w") as f:
+            f.write("menu\n")
+    except OSError:
+        pass
+    if not esde_running():
+        subprocess.Popen(
+            ["systemctl", "start", "rgslide-mainline-esde"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
 def write_flag(filename, label, combo):
-    if session() != "game":
+    cur = session()
+    if cur != "game":
+        # Outside a supervised game: if Start+Back is pressed when ES-DE is not
+        # running (e.g. black screen) or inside rgslide-ui, recover straight to ES-DE.
+        if label in ("exit", "rescue") and (not esde_running() or cur == "panel"):
+            recover_esde(f"{label} while session={cur or 'none'}")
         return
     dst = os.path.join(RUN_DIR, filename)
     tmp = dst + ".tmp"
@@ -171,7 +225,10 @@ class ComboTracker:
     def check_fire(self, now):
         if self.since is not None and not self.fired and (now - self.since) >= self.hold_s:
             self.fired = True
-            write_flag(self.flag_file, self.name, self.combo)
+            if self.flag_file is None:
+                recover_esde("long Start+Back hold")
+            else:
+                write_flag(self.flag_file, self.name, self.combo)
 
 
 def main():
@@ -182,6 +239,7 @@ def main():
     trackers = [
         ComboTracker("panel", panel_combo, panel_ms, "settings-request"),
         ComboTracker("exit", exit_combo, exit_ms, "exit-request"),
+        ComboTracker("rescue", exit_combo, 1500, None),
     ]
     watched_codes = panel_combo | exit_combo
 

@@ -286,6 +286,11 @@ def run_daemon():
                         target = auto_pwm
                     if tmax is None or tmax >= SAFE:
                         target = max(target, auto_pwm)
+                if cur_pwm == 0 and target > 0 and target < 200:
+                    # Brief kick-start pulse to overcome motor static friction from rest
+                    gpio.set(True)
+                    write_pwm(pwm_path, 220)
+                    time.sleep(0.5)
                 cur_pwm = write_pwm(pwm_path, target)
                 gpio.set(cur_pwm > 0)
             deadline = time.monotonic() + PERIOD

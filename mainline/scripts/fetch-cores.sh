@@ -8,8 +8,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CORES_DIR="${CORES_DIR:-$ROOT/out/mainline/libretro-cores}"
 INFO_DIR="${INFO_DIR:-$ROOT/out/mainline/libretro-info}"
+AUTOCONFIG_DIR="${AUTOCONFIG_DIR:-$ROOT/out/mainline/ra-autoconfig}"
 BASE_URL="${LIBRETRO_BASE_URL:-https://buildbot.libretro.com/nightly/linux/aarch64/latest}"
 INFO_URL="${LIBRETRO_INFO_URL:-https://buildbot.libretro.com/assets/frontend/info.zip}"
+AUTOCONFIG_URL="${LIBRETRO_AUTOCONFIG_URL:-https://buildbot.libretro.com/assets/frontend/autoconfig.zip}"
 JOBS="${JOBS:-8}"
 
 # Curated complete aarch64 core list (all 79 ES-DE primary cores + best ARM64 alts).
@@ -178,7 +180,7 @@ CORES=(
     2048
 )
 
-mkdir -p "$CORES_DIR" "$INFO_DIR"
+mkdir -p "$CORES_DIR" "$INFO_DIR" "$AUTOCONFIG_DIR"
 
 echo "[fetch-cores] fetching core info files -> $INFO_DIR"
 if [ ! -f "$INFO_DIR/melondsds_libretro.info" ]; then
@@ -186,6 +188,14 @@ if [ ! -f "$INFO_DIR/melondsds_libretro.info" ]; then
     curl -fsSL --retry 3 "$INFO_URL" -o "$tmpinfo"
     unzip -q -o "$tmpinfo" -d "$INFO_DIR"
     rm -f "$tmpinfo"
+fi
+
+echo "[fetch-cores] fetching udev gamepad autoconfigs -> $AUTOCONFIG_DIR"
+if [ ! -d "$AUTOCONFIG_DIR/udev" ]; then
+    tmpac="$(mktemp /tmp/libretro-autoconfig.XXXXXX.zip)"
+    curl -fsSL --retry 3 "$AUTOCONFIG_URL" -o "$tmpac"
+    unzip -q -o "$tmpac" "udev/*" -d "$AUTOCONFIG_DIR"
+    rm -f "$tmpac"
 fi
 
 echo "[fetch-cores] fetching ${#CORES[@]} aarch64 cores -> $CORES_DIR (jobs=$JOBS)"

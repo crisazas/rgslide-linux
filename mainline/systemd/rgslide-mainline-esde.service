@@ -14,8 +14,8 @@ SupplementaryGroups=video render input audio
 WorkingDirectory=/home/console
 Environment=HOME=/home/console USER=console LOGNAME=console
 ExecStart=/usr/local/bin/rgslide-mainline-esde
-Restart=on-failure
-RestartSec=3
+Restart=always
+RestartSec=1
 TimeoutStopSec=10
 StandardOutput=journal
 StandardError=journal

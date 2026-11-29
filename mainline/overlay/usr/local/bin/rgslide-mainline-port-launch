@@ -40,6 +40,15 @@ for cand in "$script_dir"/*/libs/libSDL2_image-2.0.so.0 "$script_dir"/*/libs.aar
     fi
 done
 
+# Ensure PortMaster helpers and downloaded runtimes are executable (zip archives
+# often unpack without +x on Linux).
+if [ -d /opt/tools/PortMaster ]; then
+    chmod +x /opt/tools/PortMaster/gptokeyb* /opt/tools/PortMaster/oga_controls \
+        /opt/tools/PortMaster/xdelta3* /opt/tools/PortMaster/*.aarch64 \
+        /opt/tools/PortMaster/runtimes/*/*.aarch64 \
+        /opt/tools/PortMaster/utils/*/*.aarch64 2>/dev/null || true
+fi
+
 mkdir -p /run/rgslide 2>/dev/null || true
 echo game > /run/rgslide/session 2>/dev/null || true
 if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
@@ -47,8 +56,7 @@ if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
 fi
 
 SUP="/usr/local/lib/rgslide/hotkey-launch.py"
-if [ "$(basename "$script")" != "PortMaster.sh" ] && [ -z "${RGSLIDE_NO_HOTKEY:-}" ] && \
-   [ -r "$SUP" ] && command -v python3 >/dev/null 2>&1; then
+if [ -z "${RGSLIDE_NO_HOTKEY:-}" ] && [ -r "$SUP" ] && command -v python3 >/dev/null 2>&1; then
     python3 "$SUP" -- bash "$script" "$@"
     rc=$?
 else

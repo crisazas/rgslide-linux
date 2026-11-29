@@ -2,3 +2,6 @@
 # ID_INPUT_TOUCHSCREEN so RetroArch's udev input driver registers it as an
 # absolute pointer device ("Mouse/Touch #0 (ABS)") without a custom fork.
 ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="generic ft5x06*", ENV{ID_INPUT_MOUSE}="1"
+
+# Allow console user (PortMaster gptokeyb/gptokeyb2 and virtual controllers) to open /dev/uinput.
+KERNEL=="uinput", MODE="0666", GROUP="input"

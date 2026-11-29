@@ -66,7 +66,7 @@ $1="}; printf %s "${v%%"
 tf() { f=$(tt "$1"); shift; printf "$f" "$@"; }
 say() { tt "$1"; echo; }
 sayf() { tf "$@"; echo; }
-row() { l=$(tt "$1"); n=$(printf %s "$l" | LC_ALL=C tr -d '\200-\277' | wc -c); pad=$((11 - n)); [ $pad -lt 1 ] && pad=1; printf '%s%*s%s\n' "$l" $pad "" "$2"; }
+row() { l=$(tt "$1"); n=$(printf %s "$l" | LC_ALL=C tr -d '\200-\277' | wc -c); pad=$((11 - n)); [ $pad -lt 1 ] && pad=1; printf '%s%*s%s\n' "$l" $pad "" "$2" 2>/dev/null || true; }
 
 # ---------- estado ----------
 cur_ssid() { wcli status | sed -n 's/^ssid=//p' | head -n1; }
