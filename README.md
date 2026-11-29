@@ -3,7 +3,7 @@
 > **Branch Policy:** `main` runs **Linux 6.18 LTS (`6.18.60`) + Debian 13 (Trixie) arm64 + native Mesa Panfrost + DRM/KMS** (zero `libhybris`, zero Android userspace services).
 > The archived Stage 1 (`v0.9.2`, stock `5.4.233` kernel + `libhybris` + PanVK) tree and prebuilt BROM release instructions are preserved on the [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4) branch.
 
-Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld gaming consoles, replacing Android with a **mainline Linux 6.18 LTS kernel**, open-source **Mesa Panfrost** GPU acceleration (Mali-G57 at 680 MHz), native DRM/KMS 60/120 Hz display switching, EmulationStation Desktop Edition (ES-DE), RetroArch, low-latency ALSA audio, active-cooling PWM fan control, Wi-Fi, touchscreen, IMU, and physical Hall-effect controls.
+Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld gaming consoles, replacing Android with a **mainline Linux 6.18 LTS kernel**, open-source **Mesa Panfrost** GPU acceleration (Mali-G57 at 680 MHz), native DRM/KMS 60/120 Hz display switching, EmulationStation Desktop Edition (ES-DE), RetroArch (147 official Libretro cores), PortMaster (native KMS & Weston/XWayland Panfrost), low-latency ALSA audio, active-cooling PWM fan control, Wi-Fi, Bluetooth 5.0 (including external BT/USB gamepads), USB-C OTG Host mode, touchscreen, IMU, native `FF_RUMBLE` vibration, and physical Hall-effect controls.
 
 ---
 
@@ -21,13 +21,13 @@ Native Linux distribution for **Anbernic Unisoc T820 (`ums9620_2h10`)** handheld
 
 ```text
 +-------------------------------------------------------------------+
-|  ES-DE (120 FPS)  |  RetroArch (libretro)  |  rgslide-ui (panel)  |
+| ES-DE (120 FPS) | RetroArch (147 cores) | PortMaster | rgslide-ui |
 +-------------------------------------------------------------------+
-|     Debian 13 (Trixie) arm64: SDL2, Mesa 25.0.7 Panfrost, ALSA    |
+|  Debian 13 (Trixie) arm64: SDL2, Mesa 25.0.7 Panfrost, Weston/ALSA|
 +-------------------------------------------------------------------+
 |               Mainline Linux 6.18 LTS (6.18.60)                   |
 |  sprd-drm (DPU R6P0) | panfrost (Mali-G57 680 MHz) | ufs-sprd     |
-|  rgslide_joypad | edt-ft5x06 | pwm-sprd | sprd_audio | sprd_wlan  |
+|  rgslide_joypad (+FF_RUMBLE) | edt-ft5x06 | dwc3 OTG | sprd_audio |
 +-------------------------------------------------------------------+
 |           Anbernic RG Slide Hardware (Unisoc T820 / ums9620)      |
 +-------------------------------------------------------------------+
@@ -47,25 +47,29 @@ No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker6
 * **Display & 3D GPU (Mali-G57 + DPU R6P0):**
   - Open-source **Mesa 25.0.7 Panfrost** (stock Debian 13 Trixie arm64 package) exposing OpenGL 3.1 / GLES 3.1 on `/dev/dri/renderD128` (Mali-G57 Valhall v9, GPU ID `0x9091`).
   - Mali-G57 DVFS scaled from boot default 26 MHz to **680 MHz** via [`0004-drm-panfrost-add-sprd-ums9620-mali-g57.patch`](mainline/patches/common/0004-drm-panfrost-add-sprd-ums9620-mali-g57.patch) (`panfrost.sprd_dvfs_index=5`).
-  - Native DRM/KMS (`sprd-drm`, `/dev/dri/card1`) with live **60 ↔ 120 Hz** refresh switching (`rgslide-mainline-refresh`, including cold-boot 60 Hz DPU prime) applied immediately upon exiting the control panel, plus PWM backlight (`64030000.pwm` + `pwm_bl`).
-  - **ES-DE** runs at **120 FPS** and **RetroArch** launches libretro cores natively on Mesa Panfrost.
-* **Controls, Touch, Rumble & IMU:**
-  - Out-of-tree [`rgslide_joypad.ko`](mainline/modules/rgslide_joypad/rgslide_joypad.c) powers the Hall-effect stick rails (`adc-power-ctl1`, `adc-power-ctl3`, `amux-en`) and exposes the full 21-button + 6-axis gamepad (`retrogame_joypad`, auto-calibrated Hall triggers).
-  - FT8201P touchscreen (`edt-ft5x06`), Hall slider & volume/power keys (`gpio-keys`), and vibrator rumble (`sc27xx:vibrator`).
+  - Native DRM/KMS (`sprd-drm`, `/dev/dri/card1`) with live **60 ↔ 120 Hz** refresh switching (`rgslide-mainline-refresh`, default `auto`: **120 Hz** in ES-DE, **60 Hz** in RetroArch) plus PWM backlight (`64030000.pwm` + `pwm_bl`).
+  - **ES-DE** (auto-restarting service), **RetroArch** (147 official `linux/aarch64` Libretro cores covering all 150 ES-DE systems, verified 60 FPS locked in melonDS DS), and **PortMaster** (native KMS + native Weston 14 / XWayland Panfrost wrapper `rgslide-mainline-westonwrap.sh` + FUSE/SquashFS support).
+* **Controls, Touch, Native Rumble, External Gamepads & IMU:**
+  - Out-of-tree [`rgslide_joypad.ko`](mainline/modules/rgslide_joypad/rgslide_joypad.c) powers the Hall-effect stick rails (`adc-power-ctl1`, `adc-power-ctl3`, `amux-en`), exposes the full 21-button + 6-axis gamepad (`retrogame_joypad`, auto-calibrated Hall triggers), and bridges native Linux **`FF_RUMBLE`** directly to the UMP9620/SC2730 PMIC vibrator (16 effects, zero RetroArch fork required).
+  - External **Bluetooth & USB gamepads** out of the box (`uhid`, `uinput`, `hid-playstation`, `hid-sony`, `hid-nintendo`, `xpad`, `led-class-multicolor`) with 441 official RetroArch `udev` autoconfig profiles and a 757-controller SDL `gamecontrollerdb.txt` synced across ES-DE, SDL2, and PortMaster (`mod_Debian GNU/Linux.txt`).
+  - Global hotkeys across ES-DE, RetroArch, and PortMaster (`rgslide-mainline-hotkeyd` + `hotkey-launch.py`): `Select + Home` opens the Control Panel (auto-saving state in RetroArch), `Start + Back` exits cleanly to ES-DE (auto-saving state, plus 1.5 s global hold recovery).
+  - FT8201P touchscreen (`edt-ft5x06` with `1280×960` DT display-coords calibration and `ID_INPUT_MOUSE=1` for RetroArch DS touch), Hall slider & volume/power keys (`gpio-keys`).
   - Pure-Python CM4 sensorhub loader (`rgslide-mainline-imu`) streaming 50 Hz ICM-42607 accelerometer + gyroscope data over DSU/Cemuhook UDP (`127.0.0.1:26760`).
-* **Audio, Cooling, Power & Standby:**
+* **Audio, Cooling, Power, USB-C OTG & Standby:**
   - Internal stereo speaker audio via AGDSP + VBC v4 + UMP9620 codec (`sprd_audio`, `rgslide-mainline-audio`) and low-latency (~42 ms) `rgslide-mainline-audiod`.
-  - Active-cooling PWM fan (`0007-pwm-sprd-qogirn6pro-regs-shift.patch` fixing `regs_shift=14` channel stride + active-low duty + `GPIO_121` power enable) with 8 presets (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) in the on-screen panel (`rgslide-ui`) and instant shutoff on slider close (`rgslide-mainline-sleepd`).
-  - Battery fuel gauge (`sc27xx-fgu`), charger (`aw32257`), and `s2idle` suspend + `/dev/rtc0` wake.
+  - Active-cooling PWM fan (`0007-pwm-sprd-qogirn6pro-regs-shift.patch` fixing `regs_shift=14` channel stride + active-low duty + `GPIO_121` power enable) with stall-free 0.5 s kick-start pulse, 8 presets (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) in the on-screen panel (`rgslide-ui`), and instant shutoff on slider close (`rgslide-mainline-sleepd`).
+  - **USB-C Dual-Role OTG (`device` ↔ `host`):** Switch between USB gadget SSH (`10.55.0.2`) and xHCI **USB-C Host OTG** (wired gamepads, USB hubs, keyboards, USB storage) from the Control Panel (`rgslide-mainline-usb`), with safe AW32257 5V OTG boost control and automatic reset to `device` / boost-off on every boot.
+  - Battery fuel gauge (`sc27xx-fgu`), charger (`aw32257`), offline/NTP clock persistence (`rgslide-clock` + `systemd-timesyncd`), and `s2idle` suspend + `/dev/rtc0` wake.
 * **Networking & Bluetooth:**
   - Marlin3 SDIO Wi-Fi 2.4 / 5 GHz (`wcn_bsp` + `sprd_wlan_combo`, managed by `rgslide-mainline-wpa.service`).
-  - **Bluetooth 5.0 (`hci0` + `hidp` + `bluetoothd`):** Patched SDIO `sprdbt_tty` (`0001-sprdbt-tty-sdio-transport.patch`, SDIO channels 3/17 + 4-byte `bus_puh_t` header) + `rgslide-bt-init` + native `btattach -P h4` via `rgslide-mainline-bt.service` (verified cold-boot & live scanning).
+  - **Bluetooth 5.0 (`hci0` + `hidp` + `uhid` + `bluetoothd`):** Patched SDIO `sprdbt_tty` (`0001-sprdbt-tty-sdio-transport.patch`, SDIO channels 3/17 + 4-byte `bus_puh_t` header) + `rgslide-bt-init` + native `btattach -P h4` via `rgslide-mainline-bt.service` + `UserspaceHID=true` / `ClassicBondedOnly=false` for seamless controller pairing.
   - USB Gadget ECM (`10.55.0.2/24` + SSH) and ACM serial console (`/dev/ttyACM0`).
 
-### Known Limitations
+### Known Limitations & Pending Roadmap
 
+* **USB-C DisplayPort / HDMI Alt-Mode (Pending):** Port the proprietary Unisoc 5.4 **DPTX (`sprd,dptx`) + USB31-DP PHY** stack to Linux 6.18 DRM/bridge for external USB-C video output (USB-C Host OTG data/peripherals already work).
+* **PipeWire Audio Stack (Pending):** Migrate or offer **PipeWire** (on top of the native `sprd_audio` ALSA PCM) for modern audio routing, Bluetooth A2DP sink switching, and simultaneous multi-app mixing.
 * **Hardware Video Decoder (VPU):** No upstream V4L2 driver exists for Unisoc T820 VSP; video playback and libretro cores decode in software.
-* **USB-C DisplayPort / HDMI Alt Mode:** Untested on Linux 6.18.
 * **RG406H / RG476H Profiles:** Carried over from `legacy-5.4` and untested on Linux 6.18.
 
 ---
