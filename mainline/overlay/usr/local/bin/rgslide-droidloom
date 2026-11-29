@@ -418,13 +418,23 @@ launch_package_with_retry() {
     local pkg="$1"
     shift
     local attempt
-    for attempt in 1 2 3; do
+    # Right after cold boot, Android takes 2-5s to finish unlocking User 0 CE
+    # storage and indexing non-Direct-Boot apps (error -92 / no launcher activity).
+    for attempt in $(seq 1 15); do
+        if take_flag "$EXIT_FILE" || take_flag "$KILL_FILE"; then
+            return 2
+        fi
         if droidloomctl launch "$pkg" "$@" >/tmp/rgslide-droidloom-launch.log 2>&1; then
             return 0
         fi
-        # Fallback without --component on retry in case component syntax/state changed
-        if [ $# -gt 0 ] && droidloomctl launch "$pkg" >/tmp/rgslide-droidloom-launch.log 2>&1; then
-            return 0
+        if [ "$attempt" -eq 2 ]; then
+            update_splash "Waiting for Android apps to unlock..."
+        fi
+        # Only try package-only fallback after User 0 has had time to unlock
+        if [ $# -gt 0 ] && [ "$attempt" -ge 8 ]; then
+            if droidloomctl launch "$pkg" >/tmp/rgslide-droidloom-launch.log 2>&1; then
+                return 0
+            fi
         fi
         sleep 1
     done
@@ -455,7 +465,12 @@ cmd_launch() {
     fi
 
     update_splash "Opening ${pkg}..."
-    if ! launch_package_with_retry "$pkg" "${extra_args[@]}"; then
+    local lrc=0
+    launch_package_with_retry "$pkg" "${extra_args[@]}" || lrc=$?
+    if [ "$lrc" -eq 2 ]; then
+        buzz 1 80
+        return 0
+    elif [ "$lrc" -ne 0 ]; then
         show_notice "Android 17 (Droidloom)" "Could not launch ${pkg}.\nReturning to ES-DE..." 3.5
         return 1
     fi
