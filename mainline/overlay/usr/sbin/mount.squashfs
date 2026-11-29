@@ -1,7 +1,9 @@
 #!/bin/sh
-# Transparent mount.squashfs helper for kernels without squashfs.ko.
-# Delegates `mount -t squashfs` (used by PortMaster runtimes such as dotnet,
-# godot, mono, gmtoolkit) to squashfuse over kernel FUSE.
+# Transparent mount.squashfs helper for RG Slide on mainline Linux 6.18 LTS:
+# 1) Intercepts PortMaster weston_pkg_*.squashfs and exposes our native Debian
+#    Weston + XWayland + Mesa Panfrost wrapper (/usr/local/bin/rgslide-mainline-westonwrap.sh).
+# 2) Mounts all other .squashfs runtimes (dotnet, godot, mono, gmtoolkit, etc.)
+#    via kernel native squashfs+loop (with squashfuse fallback if needed).
 set -e
 
 src=""
@@ -39,4 +41,22 @@ for _ in 1 2 3 4 5; do
 done
 mkdir -p "$dst_clean" 2>/dev/null || true
 
-exec squashfuse -o allow_other,ro "$src" "$dst"
+real_src="$src"
+case "$src" in
+    /dev/loop*)
+        bf="/sys/block/$(basename "$src")/loop/backing_file"
+        [ -r "$bf" ] && real_src=$(cat "$bf" 2>/dev/null || echo "$src") ;;
+esac
+
+case "$(basename "$real_src")" in
+    weston_pkg_*.squashfs)
+        if [ -x /usr/local/bin/rgslide-mainline-westonwrap.sh ]; then
+            mount -t tmpfs -o size=1M tmpfs "$dst"
+            ln -sf /usr/local/bin/rgslide-mainline-westonwrap.sh "$dst/westonwrap.sh"
+            exit 0
+        fi ;;
+esac
+
+# Prefer kernel built-in squashfs (CONFIG_SQUASHFS=y + CONFIG_BLK_DEV_LOOP=y);
+# fall back to squashfuse over FUSE if loop mount fails.
+mount -i -t squashfs -o loop,ro "$src" "$dst" 2>/dev/null || exec squashfuse -o allow_other,ro "$src" "$dst"

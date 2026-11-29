@@ -48,7 +48,7 @@ MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved systemd-timesyncd \
   libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl2-gfx-1.0-0 libopenal1 \
   libvorbisfile3 libmodplug1 libopusfile0 libtheora0 fonts-noto-core \
   fonts-dejavu-core libinih1 libavcodec61 libavfilter10 libavformat61 \
-  libavutil59 libfreetype6 libharfbuzz0b libicu76 retroarch squashfuse fuse3"
+  libavutil59 libfreetype6 libharfbuzz0b libicu76 retroarch squashfuse fuse3 weston xwayland"
 
 # Check required local artifacts
 for req in "$MOD_SRC/panfrost.ko" "$MOD_SRC/sprd-drm.ko" "$MOD_SRC/rgslide_joypad.ko" \
@@ -71,7 +71,8 @@ umnt_base() {
 
 if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
    [ ! -x "$BASE_DIR/usr/bin/amixer" ] || [ ! -x "$BASE_DIR/usr/lib/systemd/systemd-timesyncd" ] || \
-   [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ] || [ ! -x "$BASE_DIR/usr/bin/zip" ]; then
+   [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ] || [ ! -x "$BASE_DIR/usr/bin/zip" ] || \
+   [ ! -x "$BASE_DIR/usr/bin/Xwayland" ]; then
     trap umnt_base EXIT
     if [ "${REBUILD_BASE:-0}" = "1" ]; then
         sudo rm -rf "$BASE_DIR"
@@ -156,8 +157,8 @@ STAGE2_MODS=(
     # Display & Mali-G57 GPU (Panfrost + DPU R6P0)
     drm_kms_helper.ko drm_dma_helper.ko sprd-drm.ko
     drm_shmem_helper.ko gpu-sched.ko panfrost.ko
-    # Input, Touch & BT/USB Gamepads
-    edt-ft5x06.ko rgslide_joypad.ko uhid.ko uinput.ko
+    # Input, Touch, BT/USB Gamepads & FUSE
+    edt-ft5x06.ko rgslide_joypad.ko uhid.ko uinput.ko fuse.ko
     led-class-multicolor.ko hid-playstation.ko hid-sony.ko hid-nintendo.ko xpad.ko
     # Mailbox, SIPC & CM4 Sensorhub IMU
     unisoc-mailbox.ko sprd-sipc-virt-bus.ko sprd_power_manager.ko
@@ -295,9 +296,13 @@ if [ -d "$STAGE/usr/share/rgslide/gamelists" ]; then
     sudo install -d "$HDIR/ES-DE/gamelists"
     sudo cp -a "$STAGE/usr/share/rgslide/gamelists/." "$HDIR/ES-DE/gamelists/"
 fi
-sudo cp -a "$STAGE/usr/share/rgslide/ports/rgslide-gamecontrollerdb.txt" \
+sudo cp -a "$STAGE/usr/share/rgslide/ports/gamecontrollerdb.txt" \
     "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
 sudo chmod 0644 "$HDIR/.config/SDL-GameControllerDB/gamecontrollerdb.txt"
+if [ -d "$STAGE/opt/es-de/share/es-de/resources/controllers" ]; then
+    sudo cp -a "$STAGE/usr/share/rgslide/ports/gamecontrollerdb.txt" \
+        "$STAGE/opt/es-de/share/es-de/resources/controllers/es_controller_mappings.cfg"
+fi
 [ -d "$STAGE/opt/retroarch/share/assets" ] && \
     sudo ln -sfn /opt/retroarch/share/assets "$HDIR/.config/retroarch/assets"
 sudo ln -sfn /opt/retroarch/config "$HDIR/.config/retroarch/config"

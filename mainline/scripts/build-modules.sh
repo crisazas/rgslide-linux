@@ -59,7 +59,8 @@ if [ "$#" -eq 0 ]; then
         drivers/hid/hid-playstation.ko \
         drivers/hid/hid-sony.ko \
         drivers/hid/hid-nintendo.ko \
-        drivers/input/joystick/xpad.ko >> "$BUILD_DIR/modules.log" 2>&1 || {
+        drivers/input/joystick/xpad.ko \
+        fs/fuse/fuse.ko >> "$BUILD_DIR/modules.log" 2>&1 || {
         tail -n 40 "$BUILD_DIR/modules.log" >&2
         exit 1
     }
@@ -87,7 +88,8 @@ if [ "$#" -eq 0 ]; then
         "$BUILD_DIR/drivers/hid/hid-playstation.ko" \
         "$BUILD_DIR/drivers/hid/hid-sony.ko" \
         "$BUILD_DIR/drivers/hid/hid-nintendo.ko" \
-        "$BUILD_DIR/drivers/input/joystick/xpad.ko"; do
+        "$BUILD_DIR/drivers/input/joystick/xpad.ko" \
+        "$BUILD_DIR/fs/fuse/fuse.ko"; do
         if [ -f "$ko" ]; then
             cp "$ko" "$MOD_OUT/$KREL/extra/"
             aarch64-linux-gnu-strip --strip-debug "$MOD_OUT/$KREL/extra/$(basename "$ko")"

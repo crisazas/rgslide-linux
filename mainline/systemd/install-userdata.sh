@@ -115,7 +115,8 @@ EOF
     if [ -d "$OVERLAY_DIR" ]; then
         cp -a "$OVERLAY_DIR/." "$ROOT/"
         chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
-            "$BIN/rgslide-mainline-port-launch" "$SBIN/rgslide-resize" \
+            "$BIN/rgslide-mainline-port-launch" "$BIN/rgslide-mainline-westonwrap.sh" \
+            "$SBIN/rgslide-resize" \
             "$SBIN/rgslide-rumble" "$SBIN/rgslide-clock" \
             "$ROOT/usr/sbin/mount.squashfs" \
             "$ROOT/usr/local/lib/rgslide/ctl.py" \
