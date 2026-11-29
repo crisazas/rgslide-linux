@@ -56,9 +56,9 @@ else
     echo "[fetch-sources] downloading Debian Trixie busybox-static (arm64)..."
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
-    PKG_REL="$(curl -fsSL "$DEBIAN_MIRROR/dists/trixie/main/binary-arm64/Packages.xz" \
-        | xz -dc \
-        | awk '/^Package: busybox-static$/{f=1} f && /^Filename:/{print $2; exit}')"
+    curl -fsSL -o "$TMP/Packages.xz" "$DEBIAN_MIRROR/dists/trixie/main/binary-arm64/Packages.xz"
+    PKG_REL="$(xz -dc "$TMP/Packages.xz" \
+        | awk '/^Package: busybox-static$/{f=1; next} /^Package: /{f=0} f && /^Filename:/{r=$2} END{print r}')"
     if [ -z "$PKG_REL" ]; then
         echo "[fetch-sources] ERROR: could not locate busybox-static arm64 in Debian Trixie Packages.xz" >&2
         exit 1
