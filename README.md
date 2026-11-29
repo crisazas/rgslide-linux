@@ -67,9 +67,10 @@ No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker6
 
 ### Known Limitations & Pending Roadmap
 
+* **Vulkan Support via PanVK (Pending):** Graphics acceleration currently provides OpenGL 3.1 and OpenGL ES 3.1 via Mesa Panfrost. Vulkan support on Mali-G57 (Valhall v9) depends on upstream Mesa's `panvk` Valhall backend, which is under active upstream development and not yet enabled in stock Debian 13 Mesa packages. Tracking, testing, and integrating upstream PanVK Valhall developments is planned to enable native Vulkan.
 * **USB-C DisplayPort / HDMI Alt-Mode (Pending):** Port the proprietary Unisoc 5.4 **DPTX (`sprd,dptx`) + USB31-DP PHY** stack to Linux 6.18 DRM/bridge for external USB-C video output (USB-C Host OTG data/peripherals already work).
 * **PipeWire Audio Stack (Pending):** Migrate or offer **PipeWire** (on top of the native `sprd_audio` ALSA PCM) for modern audio routing, Bluetooth A2DP sink switching, and simultaneous multi-app mixing.
-* **Hardware Video Decoder (VPU):** No upstream V4L2 driver exists for Unisoc T820 VSP; video playback and libretro cores decode in software.
+* **Hardware Video Decoder (VPU) (Pending):** Hardware decode worked on [`legacy-5.4`](https://github.com/crisazas/rgslide-linux/tree/legacy-5.4) (stock `vpu.ko`/`jpg.ko` + vendor OMX decoders via `libhybris`) but was lost when moving to mainline. No upstream V4L2 driver exists for the Unisoc T820 VSP, so video playback and libretro cores currently decode in software. Restoring it means either porting the vendor VSP driver to 6.18 with a V4L2 stateless frontend, or reintroducing `libhybris` for the decoder only (which this project avoids).
 * **RG406H / RG476H Profiles:** Carried over from `legacy-5.4` and untested on Linux 6.18.
 
 ---
