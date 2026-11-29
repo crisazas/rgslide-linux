@@ -20,7 +20,7 @@ KV="${KV:-6.18.60}"
 KREL="${KREL:-${KV}-rgslide-m0}"
 IMG="${1:-$OUT_MAIN/rootfs-mainline-${DEVICE}.ext4}"
 SIZE="${SIZE:-4096M}"
-MIRROR="${MIRROR:-http://deb.debian.org/debian}"
+MIRROR="${MIRROR:-https://deb.debian.org/debian}"
 
 BASE_DIR="$OUT_MAIN/base-rootfs"
 MOD_SRC="$OUT_MAIN/modules/$KREL/extra"
@@ -73,6 +73,16 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
    [ ! -x "$BASE_DIR/usr/bin/amixer" ] || [ ! -x "$BASE_DIR/usr/lib/systemd/systemd-timesyncd" ] || \
    [ ! -x "$BASE_DIR/usr/bin/xmlstarlet" ] || [ ! -x "$BASE_DIR/usr/bin/zip" ] || \
    [ ! -x "$BASE_DIR/usr/bin/Xwayland" ]; then
+    if [ ! -x /usr/bin/qemu-aarch64-static ]; then
+        echo "[build-rootfs] ERROR: /usr/bin/qemu-aarch64-static not found." >&2
+        echo "Please install qemu-user-static on the host (e.g. sudo apt-get install qemu-user-static)." >&2
+        exit 1
+    fi
+    if [ ! -x "$BASE_DIR/usr/bin/dpkg" ] && [ -z "${SEED_ROOTFS:-}" ] && ! command -v debootstrap >/dev/null 2>&1; then
+        echo "[build-rootfs] ERROR: debootstrap command not found." >&2
+        echo "Please install debootstrap on the host (e.g. sudo apt-get install debootstrap)." >&2
+        exit 1
+    fi
     trap umnt_base EXIT
     if [ "${REBUILD_BASE:-0}" = "1" ]; then
         sudo rm -rf "$BASE_DIR"
@@ -224,7 +234,9 @@ if [ -d "$RA_ASSETS_SRC" ]; then
     done
 fi
 sudo ln -sfn /opt/retroarch/info "$STAGE/opt/retroarch/share/info"
-sudo chmod -R a+rwX "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
+sudo chown -R 1000:1000 "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
+    "$STAGE/opt/retroarch/system" "$STAGE/opt/retroarch/config" "$STAGE/opt/retroarch/info" 2>/dev/null || true
+sudo chmod -R u+rwX,go+rX,go-w "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
     "$STAGE/opt/retroarch/system" "$STAGE/opt/retroarch/config" "$STAGE/opt/retroarch/info" 2>/dev/null || true
 
 # Install rgslide-ui binary + native Mesa Panfrost KMS wrapper

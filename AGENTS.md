@@ -1,22 +1,24 @@
-# rgslide — Linux en la Anbernic RG Slide (T820, ums9620_2h10)
+# rgslide — Linux on the Anbernic RG Slide (T820, ums9620_2h10)
 
-Solo Linux. No queda Android de respaldo: la vuelta atrás es el volcado de la fase 0 restaurado por BROM.
-Plan completo: `PLAN.md`. Estado: `PROGRESS.md`.
+Pure mainline Linux (Linux 6.18 LTS + Debian 13 Trixie arm64 + Mesa Panfrost). No Android fallback remains: recovery requires restoring a Step 0 BROM backup.
 
-## Dispositivo
-- Anbernic RG Slide, SoC Unisoc T820 = `ums9620_2h10`. Sin microSD: todo por USB (`fastboot` para iterar, `spd_dump`/BROM solo para `uboot` y rescate).
-- Entrar en BROM: botón **Back del lado derecho de la pantalla** mantenido al conectar el USB (confirmado por el usuario; a veces varía). Forzar apagado: **Vol-down + Power**.
-- El usuario NO quiere respaldar datos personales de la Slide (partidas, ROMs, capturas).
-- Slot A = pruebas de desarrollo (`fastboot`), slot B = último arranque bueno / instalación de release (`boot_b` + `misc`).
+## Target Device
+- Anbernic RG Slide, Unisoc T820 SoC (`ums9620_2h10`). No microSD slot: all operations run via USB (`fastboot` for iterative dev testing, `spd_dump`/BROM for rescue and release flashing).
+- Enter BROM mode: Hold the **Back button on the right side of the screen** while plugging in the USB-C cable.
+- Force hard power-off: Hold **Vol-Down + Power** for ~10 seconds.
+- A/B slot convention:
+  - **Slot A (`boot_a`):** Active development and testing slot (`fastboot`).
+  - **Slot B (`boot_b`):** Known-good / release installation (`misc.img` points to Slot B).
 
-## Rutas
-- `third_party/` clones (sin push): `rg-rotate-linux`, `base618`, `UnisocBypass`, `mu300-linux`.
-- `dump/` volcado de particiones y FDL. `out/` artefactos. Los dos van en `.gitignore`, no se commitean.
-- Herramientas del SDK: `~/Android/Sdk/platform-tools/fastboot`, `~/Android/Sdk/build-tools/37.0.0`.
+## Directory Structure
+- `third_party/`: Pinned upstream dependency repositories and sources (see `SOURCES.md`).
+- `dump/`: Local partition dumps and FDL binaries (ignored by git, never committed).
+- `out/`: Build artifacts (ignored by git, never committed).
+- `mainline/`: Kernel configuration, patch sets, out-of-tree modules, and Stage 2 systemd services.
 
-## Reglas
-- El proyecto vive dentro del repo del home (`/home/console`), que solo versiona config: aquí hay `.git` propio y `rgslide/` está en el `.gitignore` del home. **Nunca** `git add` desde el home.
-- Los subagentes escriben, pero **no commitean**: el índice de git lo mueve un solo agente.
-- Antes de escribir en el equipo en iteración de desarrollo, `fastboot getvar current-slot` y confirmar que se escribe en A (Slot B queda reservado para la imagen buena / release).
-- Verificación: `python3 -m compileall -q scripts tools initramfs` si hay `*.py`; `dtc -I dtb -O dts` sobre cualquier DTB que se toque.
-- `sudo` sin contraseña; instalar paquetes pide OK.
+## Operational Rules
+- All code, documentation, scripts, and commit messages on `main` MUST be in English.
+- Repository hygiene: The project root contains its own `.git`. Never run `git add` from the user's home directory.
+- Subagents may edit files but **do not commit directly**: the git index is managed by a single coordinating agent.
+- Verification: Run `python3 -m compileall -q scripts tools mainline` when touching Python scripts, and `dtc -I dtb -O dts` on modified device tree blobs.
+- Before writing to partitions during iterative dev work, check `fastboot getvar current-slot` and ensure writes target Slot A so Slot B remains a bootable rescue image.

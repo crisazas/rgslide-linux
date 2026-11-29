@@ -48,16 +48,16 @@ No `libhybris`, no `libGLES_mali.so`, no `libtlspad.so`, and no Android `linker6
   - Open-source **Mesa 25.0.7 Panfrost** (stock Debian 13 Trixie arm64 package) exposing OpenGL 3.1 / GLES 3.1 on `/dev/dri/renderD128` (Mali-G57 Valhall v9, GPU ID `0x9091`).
   - Mali-G57 DVFS scaled from boot default 26 MHz to **680 MHz** via [`0004-drm-panfrost-add-sprd-ums9620-mali-g57.patch`](mainline/patches/common/0004-drm-panfrost-add-sprd-ums9620-mali-g57.patch) (`panfrost.sprd_dvfs_index=5`).
   - Native DRM/KMS (`sprd-drm`, `/dev/dri/card1`) with live **60 ↔ 120 Hz** refresh switching (`rgslide-mainline-refresh`, default `auto`: **120 Hz** in ES-DE, **60 Hz** in RetroArch) plus PWM backlight (`64030000.pwm` + `pwm_bl`).
-  - **ES-DE** (auto-restarting service), **RetroArch** (147 official `linux/aarch64` Libretro cores covering all 150 ES-DE systems, verified 60 FPS locked in melonDS DS), and **PortMaster** (native KMS + native Weston 14 / XWayland Panfrost wrapper `rgslide-mainline-westonwrap.sh` + FUSE/SquashFS support).
+  - **ES-DE** (auto-restarting service), **RetroArch** (147 official `linux/aarch64` Libretro core shared libraries bundled, with clean dynamic linker dependencies verified; melonDS DS runs at 60 FPS when microphone capture is set to silence (`melonds_mic_input = "silence"`) to avoid ALSA capture thread stalls with ARM64 JIT enabled), and **PortMaster** (native KMS + native Weston 14 / XWayland Panfrost wrapper `rgslide-mainline-westonwrap.sh` + FUSE/SquashFS support).
 * **Controls, Touch, Native Rumble, External Gamepads & IMU:**
-  - Out-of-tree [`rgslide_joypad.ko`](mainline/modules/rgslide_joypad/rgslide_joypad.c) powers the Hall-effect stick rails (`adc-power-ctl1`, `adc-power-ctl3`, `amux-en`), exposes the full 21-button + 6-axis gamepad (`retrogame_joypad`, auto-calibrated Hall triggers), and bridges native Linux **`FF_RUMBLE`** directly to the UMP9620/SC2730 PMIC vibrator (16 effects, zero RetroArch fork required).
+  - Out-of-tree [`rgslide_joypad.ko`](mainline/modules/rgslide_joypad/rgslide_joypad.c) powers the Hall-effect stick rails (`adc-power-ctl1`, `adc-power-ctl3`, `amux-en`), exposes the full 21-button + 6-axis gamepad (`retrogame_joypad`, auto-calibrated Hall triggers), and bridges Linux input **`FF_RUMBLE`** directly to the UMP9620/SC2730 PMIC vibrator via `input_ff_create_memless()`. Note: the physical hardware vibrator is an ERM motor on an LDO regulator (binary on/off state); the memless layer exposes standard rumble effect slots so stock RetroArch, SDL2, and PortMaster games trigger vibration without custom forks.
   - External **Bluetooth & USB gamepads** out of the box (`uhid`, `uinput`, `hid-playstation`, `hid-sony`, `hid-nintendo`, `xpad`, `led-class-multicolor`) with 441 official RetroArch `udev` autoconfig profiles and a 757-controller SDL `gamecontrollerdb.txt` synced across ES-DE, SDL2, and PortMaster (`mod_Debian GNU/Linux.txt`).
   - Global hotkeys across ES-DE, RetroArch, and PortMaster (`rgslide-mainline-hotkeyd` + `hotkey-launch.py`): `Select + Home` opens the Control Panel (auto-saving state in RetroArch), `Start + Back` exits cleanly to ES-DE (auto-saving state, plus 1.5 s global hold recovery).
   - FT8201P touchscreen (`edt-ft5x06` with `1280×960` DT display-coords calibration and `ID_INPUT_MOUSE=1` for RetroArch DS touch), Hall slider & volume/power keys (`gpio-keys`).
   - Pure-Python CM4 sensorhub loader (`rgslide-mainline-imu`) streaming 50 Hz ICM-42607 accelerometer + gyroscope data over DSU/Cemuhook UDP (`127.0.0.1:26760`).
 * **Audio, Cooling, Power, USB-C OTG & Standby:**
   - Internal stereo speaker audio via AGDSP + VBC v4 + UMP9620 codec (`sprd_audio`, `rgslide-mainline-audio`) and low-latency (~42 ms) `rgslide-mainline-audiod`.
-  - Active-cooling PWM fan (`0007-pwm-sprd-qogirn6pro-regs-shift.patch` fixing `regs_shift=14` channel stride + active-low duty + `GPIO_121` power enable) with stall-free 0.5 s kick-start pulse, 8 presets (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) in the on-screen panel (`rgslide-ui`), and instant shutoff on slider close (`rgslide-mainline-sleepd`).
+  - Active-cooling PWM fan ([`0008-pwm-sprd-qogirn6pro-regs-shift.patch`](mainline/patches/common/0008-pwm-sprd-qogirn6pro-regs-shift.patch) fixing `regs_shift=14` channel stride + active-low duty + `GPIO_121` power enable) with stall-free 0.5 s kick-start pulse, 8 presets (`auto`, `off`, `silent`, `low`, `medium`, `high`, `turbo`, `max`) in the on-screen panel (`rgslide-ui`), and instant shutoff on slider close (`rgslide-mainline-sleepd`).
   - **USB-C Dual-Role OTG (`device` ↔ `host`):** Switch between USB gadget SSH (`10.55.0.2`) and xHCI **USB-C Host OTG** (wired gamepads, USB hubs, keyboards, USB storage) from the Control Panel (`rgslide-mainline-usb`), with safe AW32257 5V OTG boost control and automatic reset to `device` / boost-off on every boot.
   - Battery fuel gauge (`sc27xx-fgu`), charger (`aw32257`), offline/NTP clock persistence (`rgslide-clock` + `systemd-timesyncd`), and `s2idle` suspend + `/dev/rtc0` wake.
 * **Networking & Bluetooth:**
@@ -84,7 +84,8 @@ All external dependencies are pinned in [`SOURCES.md`](SOURCES.md) and fetched a
 sudo apt-get install -y \
   build-essential gcc-aarch64-linux-gnu bc bison flex \
   libssl-dev libelf-dev device-tree-compiler \
-  lz4 cpio xz-utils gpgv curl git patch python3
+  lz4 cpio xz-utils zstd gpgv curl git patch python3 \
+  qemu-user-static debootstrap
 ```
 
 ### 1. Fetch Pinned External Sources

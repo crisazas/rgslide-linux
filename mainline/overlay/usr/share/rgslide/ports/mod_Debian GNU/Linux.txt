@@ -6,6 +6,13 @@
 # Fixes PortMaster's control.txt get_controls(), which otherwise matches
 # platform-singleadc-joypad as an old RG552 GUID and strips both the RG Slide
 # CRC GUID and all 753 Bluetooth/USB controllers from /tmp/gamecontrollerdb.txt.
+#
+# Note on naming and path layout:
+# PortMaster determines CFW_NAME from /etc/os-release "NAME", which on Debian is "Debian GNU/Linux".
+# When PortMaster attempts to source "${controlfolder}/mod_${CFW_NAME}.txt",
+# the slash causes it to look for "Linux.txt" inside a "mod_Debian GNU" subdirectory.
+# Both "mod_Debian GNU/Linux.txt" and "mod_Debian.txt" are maintained so get_controls()
+# is reliably overridden whether CFW_NAME contains the full OS name or the short distribution name.
 
 raloc="/usr/local/bin"
 raconf=""
