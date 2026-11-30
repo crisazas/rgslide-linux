@@ -1,37 +1,75 @@
 #!/usr/bin/env python3
-"""rgslide-mainline-sleepd: Instant low-power standby on slider close or Power press.
+"""rgslide-mainline-sleepd: Real s2idle suspend + standby daemon on slider close or Power press.
 
 Monitors gpio-keys for Hall slider close/open (KEY_WAKEUP=143: 1=open, 0=closed)
 and short Power button presses (KEY_POWER=116 < 1.5s):
-  - Blanks the display backlight (/sys/class/backlight/backlight/brightness = 0)
-  - Pauses (SIGSTOP) es-de and retroarch so CPU/GPU drop to ~0% while preserving state
-  - Switches CPU cpufreq governors to powersave
+  - Cuts PWM fan via rgslide-mainline-fan (SIGUSR1 + /run/rgslide/sleeping)
+  - Blanks display backlight (brightness=0 + bl_power=4)
+  - Pauses (SIGSTOP) active frontend/emulators and switches CPU governors to powersave
+  - Enters real kernel s2idle ("freeze" in /sys/power/state) with spurious-wake
+    filtering (ignores pocket volume bumps / charger plug-in while closed) and
+    automatic fallback to userspace standby if s2idle is unavailable or disabled
+  - On wake: restores governors, processes, backlight, fan, Wi-Fi power_save,
+    and cleanly recovers PipeWire rgslide_speaker + speaker volume
+  - Logs sleep duration and average battery drain (mA) from sc27xx-fgu
+
+Optional config: /etc/default/rgslide-sleep
+  SLEEP_MODE=s2idle   # "s2idle" (default) or "standby"
 """
+import ctypes
 import fcntl
 import glob
 import os
+import pwd
 import select
+import shutil
 import signal
 import struct
+import subprocess
 import sys
+import threading
 import time
 
 DEVNAME = os.environ.get("RGSLIDE_SLEEP_DEV", "gpio-keys")
+CONF_PATH = "/etc/default/rgslide-sleep"
 RUN_DIR = "/run/rgslide"
 SLEEP_FLAG = os.path.join(RUN_DIR, "sleeping")
+POWER_STATE_PATH = "/sys/power/state"
+FGU_DIR = "/sys/class/power_supply/sc27xx-fgu"
+VOLUME_BIN = "/usr/local/sbin/rgslide-mainline-volume"
+POWER_BIN = "/usr/local/sbin/rgslide-mainline-power"
+
 POWER = 116
 HALL = 143
+EV_SYN = 0
 EV_KEY = 1
 EVFMT = "llHHi"
 EVSZ = struct.calcsize(EVFMT)
 EVIOCGKEY = 0x80604518
-PAUSE_PROCS = {"es-de", "retroarch"}
+EVIOCSMASK = 0x40104593
+
+PAUSE_PROCS = {
+    "es-de",
+    "retroarch",
+    "ppsspp",
+    "PPSSPPSDL",
+    "duckstation-qt",
+    "dolphin-emu",
+    "flycast",
+    "melonds",
+    "azahar",
+    "scummvm",
+}
 POWER_SHORT_MAX_S = 1.5
+HALL_DEBOUNCE_S = 0.18
+WAKE_COOLDOWN_S = 0.6
 
 _sleeping = False
 _saved_bl = 200
 _saved_govs = {}
 _paused_pids = set()
+_sleep_t0 = 0.0
+_sleep_bat0 = None
 _running = True
 
 
@@ -40,25 +78,8 @@ def _stop(_signum, _frame):
     _running = False
 
 
-def find_bl():
-    for d in ("/sys/class/backlight/backlight", "/sys/class/backlight/sprd_backlight"):
-        p = os.path.join(d, "brightness")
-        if os.path.exists(p):
-            return p
-    return "/sys/class/backlight/backlight/brightness"
-
-
-def find_dev():
-    try:
-        txt = open("/proc/bus/input/devices").read()
-    except OSError:
-        return None
-    for blk in txt.split("\n\n"):
-        if f'Name="{DEVNAME}"' in blk:
-            for w in blk.split("Handlers=")[-1].split("\n")[0].split():
-                if w.startswith("event"):
-                    return "/dev/input/" + w
-    return None
+def log(*args):
+    print("rgslide-mainline-sleepd:", *args, file=sys.stderr, flush=True)
 
 
 def read_text(path, default=""):
@@ -77,6 +98,197 @@ def write_text(path, val):
         return False
 
 
+def load_sleep_mode():
+    mode = os.environ.get("RGSLIDE_SLEEP_MODE", "").strip().lower()
+    if not mode and os.path.exists(CONF_PATH):
+        for line in read_text(CONF_PATH).splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line.startswith("SLEEP_MODE="):
+                mode = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
+    if mode not in ("s2idle", "standby"):
+        mode = "s2idle"
+    return mode
+
+
+def s2idle_supported():
+    return "freeze" in read_text(POWER_STATE_PATH).split()
+
+
+def find_bl_dir():
+    for d in ("/sys/class/backlight/backlight", "/sys/class/backlight/sprd_backlight"):
+        if os.path.exists(os.path.join(d, "brightness")):
+            return d
+    return "/sys/class/backlight/backlight"
+
+
+def find_dev():
+    try:
+        txt = open("/proc/bus/input/devices").read()
+    except OSError:
+        return None
+    for blk in txt.split("\n\n"):
+        if f'Name="{DEVNAME}"' in blk:
+            for w in blk.split("Handlers=")[-1].split("\n")[0].split():
+                if w.startswith("event"):
+                    return "/dev/input/" + w
+    return None
+
+
+def apply_evmask(fd, key_codes):
+    """Filter gpio-keys in-kernel to only EV_KEY for POWER and HALL."""
+    def _set(ev_type, codes):
+        nbytes = 96
+        buf = (ctypes.c_ubyte * nbytes)()
+        for c in codes:
+            if 0 <= c < nbytes * 8:
+                buf[c // 8] |= 1 << (c % 8)
+        im = struct.pack("=IIQ", ev_type, nbytes, ctypes.addressof(buf))
+        fcntl.ioctl(fd, EVIOCSMASK, im)
+
+    try:
+        _set(EV_SYN, [EV_KEY])
+        _set(EV_KEY, key_codes)
+    except OSError:
+        pass
+
+
+def key_state(fd, code):
+    buf = bytearray(96)
+    try:
+        fcntl.ioctl(fd, EVIOCGKEY, buf)
+    except OSError:
+        return None
+    return (buf[code // 8] >> (code % 8)) & 1
+
+
+def drain_events(fd):
+    events = []
+    while True:
+        try:
+            data = os.read(fd, EVSZ * 32)
+        except BlockingIOError:
+            break
+        except OSError:
+            break
+        if not data:
+            break
+        for off in range(0, len(data) - EVSZ + 1, EVSZ):
+            _s, _u, etype, code, val = struct.unpack_from(EVFMT, data, off)
+            if etype == EV_KEY:
+                events.append((code, val))
+    return events
+
+
+def collect_events(fd, window_s):
+    events = []
+    deadline = time.monotonic() + window_s
+    while True:
+        events.extend(drain_events(fd))
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        try:
+            r, _, _ = select.select([fd], [], [], min(rem, 0.05))
+        except (OSError, InterruptedError):
+            break
+        if r:
+            events.extend(drain_events(fd))
+    return events
+
+
+def read_battery():
+    cap = read_text(os.path.join(FGU_DIR, "capacity"))
+    chg = read_text(os.path.join(FGU_DIR, "charge_now"))
+    st = read_text(os.path.join(FGU_DIR, "status"))
+    try:
+        return (int(cap), int(chg), st)
+    except ValueError:
+        return None
+
+
+def enable_wifi_powersave():
+    iw = shutil.which("iw")
+    if not iw or not os.path.exists("/sys/class/net/wlan0"):
+        return
+    try:
+        subprocess.run(
+            [iw, "dev", "wlan0", "set", "power_save", "on"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def apply_power_profile():
+    if os.path.exists(POWER_BIN):
+        try:
+            subprocess.run(
+                [POWER_BIN, "apply"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
+def recover_post_resume_async(used_s2idle):
+    """Recover PipeWire ALSA DMA stream, speaker volume (non-PW), and Wi-Fi power_save."""
+    def _worker():
+        enable_wifi_powersave()
+        if not used_s2idle:
+            return
+        pactl = shutil.which("pactl")
+        has_pw = False
+        if pactl:
+            try:
+                pw = pwd.getpwnam("console")
+                uid, gid = pw.pw_uid, pw.pw_gid
+            except KeyError:
+                uid, gid = 1000, 1000
+            rdir = f"/run/user/{uid}"
+            if os.path.exists(os.path.join(rdir, "pulse", "native")):
+                has_pw = True
+                env = os.environ.copy()
+                env["XDG_RUNTIME_DIR"] = rdir
+                for state in ("1", "0"):
+                    try:
+                        subprocess.run(
+                            [pactl, "suspend-sink", "rgslide_speaker", state],
+                            env=env,
+                            user=uid,
+                            group=gid,
+                            check=False,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=3,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        break
+                    if state == "1":
+                        time.sleep(0.05)
+        # On PipeWire, sink volume and AGDSP DG=20 persist across s2idle without PAM runuser.
+        if not has_pw and os.path.exists(VOLUME_BIN):
+            try:
+                subprocess.run(
+                    [VOLUME_BIN, "apply"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def find_target_pids():
     pids = set()
     for e in os.listdir("/proc"):
@@ -85,23 +297,43 @@ def find_target_pids():
     return pids
 
 
-def enter_sleep(bl_path, reason):
-    global _sleeping, _saved_bl, _saved_govs, _paused_pids
-    if _sleeping:
-        return
-    _sleeping = True
-    print(f"rgslide-mainline-sleepd: entering standby ({reason})", file=sys.stderr, flush=True)
-    os.makedirs(RUN_DIR, exist_ok=True)
-    write_text(SLEEP_FLAG, "1")
+def notify_fan():
     try:
         os.kill(int(read_text(os.path.join(RUN_DIR, "fan.pid"))), signal.SIGUSR1)
     except (OSError, ValueError):
         pass
 
+
+def set_standby_powersave():
+    global _saved_govs
+    _saved_govs = {}
+    for g in glob.glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_governor"):
+        prev = read_text(g)
+        if prev:
+            _saved_govs[g] = prev
+            write_text(g, "powersave")
+
+
+def enter_sleep(bl_dir, reason, for_s2idle=False):
+    global _sleeping, _saved_bl, _saved_govs, _paused_pids, _sleep_t0, _sleep_bat0
+    if _sleeping:
+        return
+    _sleeping = True
+    _sleep_t0 = time.time()
+    _sleep_bat0 = read_battery()
+    log(f"entering sleep ({reason})")
+
+    os.makedirs(RUN_DIR, exist_ok=True)
+    write_text(SLEEP_FLAG, "1")
+    notify_fan()
+
+    bl_path = os.path.join(bl_dir, "brightness")
+    bl_pwr = os.path.join(bl_dir, "bl_power")
     cur = read_text(bl_path)
     if cur.isdigit() and int(cur) > 0:
         _saved_bl = int(cur)
     write_text(bl_path, 0)
+    write_text(bl_pwr, 4)
 
     _paused_pids = find_target_pids()
     for pid in _paused_pids:
@@ -111,22 +343,37 @@ def enter_sleep(bl_path, reason):
             pass
 
     _saved_govs = {}
-    for g in glob.glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_governor"):
-        prev = read_text(g)
-        if prev:
-            _saved_govs[g] = prev
-            write_text(g, "powersave")
+    # In real s2idle, all CPUs enter cluster-pd anyway; avoid clamping to 614 MHz
+    # powersave so resume runs at full speed with zero post-wake sluggishness.
+    if not for_s2idle:
+        set_standby_powersave()
 
 
-def exit_sleep(bl_path, reason):
-    global _sleeping, _paused_pids
+def exit_sleep(bl_dir, reason, used_s2idle=False):
+    global _sleeping, _paused_pids, _saved_govs
     if not _sleeping:
         return
     _sleeping = False
-    print(f"rgslide-mainline-sleepd: waking ({reason})", file=sys.stderr, flush=True)
 
-    for g, prev in _saved_govs.items():
-        write_text(g, prev)
+    dt = max(0.0, time.time() - _sleep_t0) if _sleep_t0 > 0 else 0.0
+    bat1 = read_battery()
+    drain_msg = ""
+    if _sleep_bat0 and bat1 and dt >= 5.0:
+        c0, uah0, _st0 = _sleep_bat0
+        c1, uah1, st1 = bat1
+        if uah0 > uah1:
+            ma = ((uah0 - uah1) / 1000.0) / (dt / 3600.0)
+            drain_msg = f", {c0}%->{c1}%, avg_drain={ma:.1f}mA ({st1})"
+        else:
+            drain_msg = f", {c0}%->{c1}% ({st1})"
+    mode_tag = "s2idle" if used_s2idle else "standby"
+    log(f"waking from {mode_tag} ({reason}, slept {dt:.1f}s{drain_msg})")
+
+    if _saved_govs:
+        if not apply_power_profile():
+            for g, prev in _saved_govs.items():
+                write_text(g, prev)
+        _saved_govs = {}
 
     for pid in _paused_pids:
         try:
@@ -135,21 +382,106 @@ def exit_sleep(bl_path, reason):
             pass
     _paused_pids = set()
 
+    bl_path = os.path.join(bl_dir, "brightness")
+    bl_pwr = os.path.join(bl_dir, "bl_power")
+    write_text(bl_pwr, 0)
     write_text(bl_path, max(12, _saved_bl))
+
     try:
         os.unlink(SLEEP_FLAG)
     except OSError:
         pass
-    try:
-        os.kill(int(read_text(os.path.join(RUN_DIR, "fan.pid"))), signal.SIGUSR1)
-    except (OSError, ValueError):
-        pass
+    notify_fan()
+
+    recover_post_resume_async(used_s2idle)
+
+
+def wait_power_release(fd, max_s=1.6):
+    deadline = time.monotonic() + max_s
+    while _running and time.monotonic() < deadline:
+        if key_state(fd, POWER) == 0:
+            drain_events(fd)
+            return
+        try:
+            r, _, _ = select.select([fd], [], [], 0.05)
+        except (OSError, InterruptedError):
+            break
+        if r:
+            for code, val in drain_events(fd):
+                if code == POWER and val == 0:
+                    return
+
+
+def run_s2idle_loop(fd, reason):
+    """Stay in kernel s2idle until an intentional wake (slider open or Power press).
+
+    Returns wake reason string, or None to fall back to soft standby.
+    """
+    # Give rgslide-mainline-fan time to process SIGUSR1 and cut PWM + GPIO_121
+    time.sleep(0.06)
+    consecutive_err = 0
+
+    while _running:
+        if reason == "slider closed" and key_state(fd, HALL) == 1:
+            return "slider opened"
+
+        drain_events(fd)
+        try:
+            with open(POWER_STATE_PATH, "w") as f:
+                f.write("freeze\n")
+            consecutive_err = 0
+        except OSError as e:
+            consecutive_err += 1
+            log(f"s2idle write failed ({e}), attempt {consecutive_err}/5")
+            evs = collect_events(fd, 0.25)
+            for code, val in evs:
+                if code == POWER and val == 1:
+                    wait_power_release(fd)
+                    return "power key"
+                if code == HALL and val == 1:
+                    return "slider opened"
+            if reason == "slider closed" and key_state(fd, HALL) == 1:
+                return "slider opened"
+            if consecutive_err >= 5:
+                log("s2idle unavailable; falling back to soft standby")
+                return None
+            continue
+
+        # Kernel resumed from s2idle: gather debounced wake events
+        evs = collect_events(fd, 0.15)
+        saw_power = any(c == POWER and v == 1 for c, v in evs) or (key_state(fd, POWER) == 1)
+        saw_hall_open = any(c == HALL and v == 1 for c, v in evs)
+        saw_hall_close = any(c == HALL and v == 0 for c, v in evs)
+        hall_now = key_state(fd, HALL)
+
+        if saw_power:
+            wait_power_release(fd)
+            return "power key"
+
+        if reason == "slider closed":
+            if saw_hall_open or hall_now == 1:
+                return "slider opened"
+            log("spurious wake while slider closed; re-entering s2idle")
+            continue
+
+        # reason == "power key"
+        if saw_hall_open:
+            return "slider opened"
+        if saw_hall_close or hall_now == 0:
+            log("slider closed while asleep; staying in s2idle")
+            reason = "slider closed"
+            continue
+        log("spurious wake while asleep; re-entering s2idle")
+
+    return "daemon exit"
 
 
 def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    bl_path = find_bl()
+    bl_dir = find_bl_dir()
+    enable_wifi_powersave()
+    apply_power_profile()
 
     while _running:
         path = find_dev()
@@ -162,7 +494,26 @@ def main():
             time.sleep(1.0)
             continue
 
+        apply_evmask(fd, (POWER, HALL))
+        drain_events(fd)
         pwr_down_t = 0.0
+        wake_cooldown_until = 0.0
+
+        def do_sleep(reason):
+            nonlocal pwr_down_t, wake_cooldown_until
+            mode = load_sleep_mode()
+            use_s2idle = (mode == "s2idle" and s2idle_supported())
+            enter_sleep(bl_dir, reason, for_s2idle=use_s2idle)
+            if use_s2idle:
+                wake_reason = run_s2idle_loop(fd, reason)
+                if wake_reason is not None:
+                    exit_sleep(bl_dir, wake_reason, used_s2idle=True)
+                    drain_events(fd)
+                    pwr_down_t = 0.0
+                    wake_cooldown_until = time.monotonic() + WAKE_COOLDOWN_S
+                else:
+                    set_standby_powersave()
+
         try:
             while _running:
                 r, _, _ = select.select([fd], [], [], 1.0)
@@ -176,27 +527,36 @@ def main():
                     if etype != EV_KEY:
                         continue
                     if code == HALL:
-                        if val == 0:
-                            enter_sleep(bl_path, "slider closed")
-                        elif val == 1:
-                            exit_sleep(bl_path, "slider opened")
+                        if val == 0 and not _sleeping:
+                            # Debounce quick Hall bounce while sliding
+                            collect_events(fd, HALL_DEBOUNCE_S)
+                            if key_state(fd, HALL) == 0:
+                                do_sleep("slider closed")
+                                break
+                        elif val == 1 and _sleeping:
+                            exit_sleep(bl_dir, "slider opened", used_s2idle=False)
+                            wake_cooldown_until = time.monotonic() + WAKE_COOLDOWN_S
                     elif code == POWER:
                         if val == 1:
-                            pwr_down_t = time.monotonic()
+                            if time.monotonic() >= wake_cooldown_until:
+                                pwr_down_t = time.monotonic()
                         elif val == 0 and pwr_down_t > 0:
                             dt = time.monotonic() - pwr_down_t
                             pwr_down_t = 0.0
                             if dt < POWER_SHORT_MAX_S:
                                 if _sleeping:
-                                    exit_sleep(bl_path, "power key")
+                                    exit_sleep(bl_dir, "power key", used_s2idle=False)
+                                    wake_cooldown_until = time.monotonic() + WAKE_COOLDOWN_S
                                 else:
-                                    enter_sleep(bl_path, "power key")
+                                    time.sleep(0.10)
+                                    do_sleep("power key")
+                                    break
         except OSError:
             time.sleep(0.5)
         finally:
             os.close(fd)
             if _sleeping:
-                exit_sleep(bl_path, "daemon exit")
+                exit_sleep(bl_dir, "daemon exit", used_s2idle=False)
 
 
 if __name__ == "__main__":

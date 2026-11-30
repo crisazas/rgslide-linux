@@ -12,6 +12,7 @@ Reads evdev events without EVIOCGRAB from:
        /run/rgslide/exit-request while /run/rgslide/session == "game" so
        hotkey-launch.py auto-saves state and returns directly to ES-DE.
 """
+import ctypes
 import fcntl
 import os
 import pwd
@@ -29,11 +30,37 @@ PAD_NAME = os.environ.get("RGSLIDE_PAD_NAME", "retrogame_joypad")
 KEYS_NAME = os.environ.get("RGSLIDE_KEYS_NAME", "gpio-keys")
 VOLUME_BIN = "/usr/local/sbin/rgslide-mainline-volume"
 
+EV_SYN = 0
 EV_KEY = 1
 EVFMT = "llHHi"
 EVSZ = struct.calcsize(EVFMT)
 EVIOCGKEY = 0x80604518
+EVIOCSMASK = 0x40104593
 VOL_KEYS = {114: "down", 115: "up"}
+
+
+def apply_evmask(fd, key_codes):
+    """Filter evdev in-kernel to ONLY EV_KEY for key_codes (drops noisy EV_ABS)."""
+    def _set(ev_type, codes):
+        nbytes = 96
+        buf = (ctypes.c_ubyte * nbytes)()
+        for c in codes:
+            if 0 <= c < nbytes * 8:
+                buf[c // 8] |= 1 << (c % 8)
+        im = struct.pack("=IIQ", ev_type, nbytes, ctypes.addressof(buf))
+        fcntl.ioctl(fd, EVIOCSMASK, im)
+
+    try:
+        _set(EV_SYN, [EV_KEY])
+        _set(EV_KEY, key_codes)
+        while True:
+            try:
+                if not os.read(fd, 4096):
+                    break
+            except BlockingIOError:
+                break
+    except OSError:
+        pass
 
 _running = True
 
@@ -272,6 +299,7 @@ def main():
                     if kp:
                         try:
                             kfd = os.open(kp, os.O_RDONLY | os.O_NONBLOCK)
+                            apply_evmask(kfd, VOL_KEYS.keys())
                             log("watching keys:", kp)
                         except OSError:
                             kfd = None
@@ -280,6 +308,7 @@ def main():
                     if pp:
                         try:
                             pfd = os.open(pp, os.O_RDONLY | os.O_NONBLOCK)
+                            apply_evmask(pfd, watched_codes)
                             down = held_keys(pfd) & watched_codes
                             for t in trackers:
                                 t.update(down, now)

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""rgslide-mainline-power: CPU performance profile controller for RG Slide (Unisoc T820).
+
+Profiles (persisted in /etc/default/rgslide-power):
+  - powersave   : schedutil capped at ~1.40 / 1.38 / 1.54 GHz (cool, quiet, long battery)
+  - balanced    : schedutil across full clock range up to 2.18 / 2.30 / 2.70 GHz (default)
+  - performance : performance governor pinned to max clocks (2.18 / 2.30 / 2.70 GHz)
+
+Usage:
+  rgslide-mainline-power [get | status | apply | set powersave|balanced|performance]
+"""
+import glob
+import os
+import sys
+
+CONF_PATH = "/etc/default/rgslide-power"
+VALID_PROFILES = ("powersave", "balanced", "performance")
+
+# Target max frequencies (kHz) per cpufreq policy in powersave mode (T820 / ums9620):
+#   policy0: 4x Cortex-A55 (max 2184000 -> cap 1404000)
+#   policy4: 3x Cortex-A76 (max 2301000 -> cap 1378000)
+#   policy7: 1x Cortex-A76 (max 2704000 -> cap 1536000)
+POWERSAVE_CAPS_KHZ = {
+    "policy0": 1404000,
+    "policy4": 1378000,
+    "policy7": 1536000,
+}
+
+
+def read_text(path, default=""):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return default
+
+
+def write_text(path, val):
+    try:
+        with open(path, "w") as f:
+            f.write(f"{val}\n")
+        return True
+    except OSError:
+        return False
+
+
+def read_profile():
+    for line in read_text(CONF_PATH).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("POWER_PROFILE="):
+            val = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
+            if val in VALID_PROFILES:
+                return val
+    return "balanced"
+
+
+def save_profile(profile):
+    tmp = CONF_PATH + ".tmp"
+    content = (
+        "# RG Slide CPU performance profile (rgslide-mainline-power)\n"
+        "# Valid values: powersave, balanced, performance\n"
+        f"POWER_PROFILE={profile}\n"
+    )
+    with open(tmp, "w") as f:
+        f.write(content)
+    os.replace(tmp, CONF_PATH)
+
+
+def pick_freq(policy_dir, target_khz):
+    avail_raw = read_text(os.path.join(policy_dir, "scaling_available_frequencies"))
+    freqs = sorted(int(x) for x in avail_raw.split() if x.isdigit())
+    if not freqs:
+        return target_khz
+    le = [f for f in freqs if f <= target_khz]
+    return le[-1] if le else freqs[0]
+
+
+def apply_profile(profile):
+    policies = sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*"))
+    if not policies:
+        return False
+    ok = True
+    for pdir in policies:
+        name = os.path.basename(pdir)
+        cpu_min = read_text(os.path.join(pdir, "cpuinfo_min_freq"))
+        cpu_max = read_text(os.path.join(pdir, "cpuinfo_max_freq"))
+        avail_govs = read_text(os.path.join(pdir, "scaling_available_governors")).split()
+
+        if profile == "performance":
+            gov = "performance" if "performance" in avail_govs else (avail_govs[0] if avail_govs else "schedutil")
+            target_min = cpu_min
+            target_max = cpu_max
+        elif profile == "powersave":
+            gov = "schedutil" if "schedutil" in avail_govs else ("ondemand" if "ondemand" in avail_govs else "powersave")
+            target_min = cpu_min
+            cap_khz = POWERSAVE_CAPS_KHZ.get(name)
+            if cap_khz is None and cpu_max.isdigit():
+                cap_khz = int(int(cpu_max) * 0.62)
+            target_max = str(pick_freq(pdir, cap_khz)) if cap_khz else cpu_max
+        else:  # balanced
+            gov = "schedutil" if "schedutil" in avail_govs else ("ondemand" if "ondemand" in avail_govs else "performance")
+            target_min = cpu_min
+            target_max = cpu_max
+
+        if not write_text(os.path.join(pdir, "scaling_governor"), gov):
+            ok = False
+        # Always raise max before raising min, or lower min before lowering max
+        if target_min:
+            write_text(os.path.join(pdir, "scaling_min_freq"), target_min)
+        if target_max:
+            if not write_text(os.path.join(pdir, "scaling_max_freq"), target_max):
+                ok = False
+    return ok
+
+
+def print_status():
+    prof = read_profile()
+    print(f"profile={prof}")
+    for pdir in sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*")):
+        name = os.path.basename(pdir)
+        gov = read_text(os.path.join(pdir, "scaling_governor"), "?")
+        cur = read_text(os.path.join(pdir, "scaling_cur_freq"))
+        mx = read_text(os.path.join(pdir, "scaling_max_freq"))
+        cur_mhz = f"{int(cur)//1000}" if cur.isdigit() else "?"
+        max_mhz = f"{int(mx)//1000}" if mx.isdigit() else "?"
+        print(f"{name}: gov={gov} cur={cur_mhz}MHz max={max_mhz}MHz")
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "get"
+    if cmd == "get":
+        print(read_profile())
+        return 0
+    if cmd == "status":
+        print_status()
+        return 0
+    if cmd == "apply":
+        if os.geteuid() != 0:
+            os.execvp("sudo", ["sudo", "-n", sys.argv[0], "apply"])
+        prof = read_profile()
+        return 0 if apply_profile(prof) else 1
+    if cmd == "set":
+        if len(sys.argv) < 3 or sys.argv[2] not in VALID_PROFILES:
+            print("usage: rgslide-mainline-power set powersave|balanced|performance", file=sys.stderr)
+            return 2
+        if os.geteuid() != 0:
+            os.execvp("sudo", ["sudo", "-n", sys.argv[0], "set", sys.argv[2]])
+        prof = sys.argv[2]
+        save_profile(prof)
+        ok = apply_profile(prof)
+        print(prof)
+        return 0 if ok else 1
+    print("usage: rgslide-mainline-power [get|status|apply|set powersave|balanced|performance]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

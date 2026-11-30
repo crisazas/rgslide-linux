@@ -94,6 +94,10 @@ auto=auto
 max=máximo
 device=PC / gadget
 host=Host OTG
+Rendimiento=Rendimiento
+powersave=ahorro de energía
+balanced=equilibrado
+performance=rendimiento
 # --- menús (.menu): títulos y etiquetas ---
 Ajustes de la Slide=Ajustes de la Slide
 Pantalla, sonido y ventilador=Pantalla, sonido y ventilador

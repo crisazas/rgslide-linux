@@ -44,6 +44,7 @@ install_into_dir() {
         rgslide-mainline-fan \
         rgslide-mainline-hotkeyd \
         rgslide-mainline-imu \
+        rgslide-mainline-power \
         rgslide-mainline-refresh \
         rgslide-mainline-sleepd \
         rgslide-mainline-usb \

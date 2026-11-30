@@ -88,7 +88,7 @@ st_power() {
 	[ -n "$bt" ] && bt="$((bt / 10)).$((bt % 10))" || bt="?"
 	case "$stt" in Charging) stt=$(tt "cargando");; Discharging) stt=$(tt "en bateria");; Full) stt=$(tt "completa");; "Not charging") stt=$(tt "no carga (enchufada)");; esac
 	row "Bateria" "${cap:-?}%  $stt  ${v} V  ($(tt bat) ${bt} C)"
-	row "Temp. SoC" "$(soc_temp) C   $(tt Ventilador): $(fan_brief)"
+	row "Temp. SoC" "$(soc_temp) C   $(tt Ventilador): $(fan_brief)   $(tt Rendimiento): $(perf_brief)"
 }
 st_wifi() {
 	ss=$(cur_ssid); a=$(ip4 $IF)
@@ -309,6 +309,27 @@ cmd_volume() {
 	esac
 }
 fan_brief() { have rgslide-fan && rgslide-fan status 2>/dev/null | sed -n 's/^modo=\([^ ]*\) pwm1=\([^ ]*\).*/\1 (pwm \2)/p' || tt "no disponible"; }
+perf_brief() {
+	if have rgslide-mainline-power; then
+		p=$(rgslide-mainline-power get 2>/dev/null)
+		tt "${p:-balanced}"
+	else
+		tt "no disponible"
+	fi
+}
+cmd_perf() {
+	have rgslide-mainline-power || { say "no disponible"; return 1; }
+	case "${1:-get}" in
+	get) rgslide-mainline-power get;;
+	status) rgslide-mainline-power status;;
+	set)
+		case "$2" in
+		powersave|balanced|performance) run sudo -n rgslide-mainline-power set "$2";;
+		*) die "perf set powersave|balanced|performance";;
+		esac;;
+	*) die "perf [get|status|set powersave|balanced|performance]";;
+	esac
+}
 cmd_fan() {
 	have rgslide-fan || { say "no disponible (falta rgslide-fan)"; return 1; }
 	case "${1:-status}" in
@@ -512,6 +533,7 @@ bt) cmd_bt "$@";;
 brightness) cmd_brightness "$@";;
 volume) cmd_volume "$@";;
 fan) cmd_fan "$@";;
+perf) cmd_perf "$@";;
 display) cmd_display "$@";;
 net) cmd_net;;
 lang) cmd_lang "$@";;
