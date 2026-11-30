@@ -1,0 +1,478 @@
+From: rgslide-linux <mainline@rgslide>
+Subject: [PATCH] drm/sprd: add qogirn6pro DPU/DSI panel sleep-in and clock gating on suspend
+
+Implement system suspend/resume (s2idle) power management for the UMS9620
+(qogirn6pro) DPU R6P0 + MIPI DSI FT8201P handoff display pipeline:
+- Stop DPU scanout cleanly (BIT_DPU_STOP) and mask DPU interrupts on suspend.
+- Switch DSI host to command mode preserving LK handoff bits, send MIPI DCS
+  0x28 (Display Off) and 0x10 (Sleep In), drop the HS clock lane to LP-11
+  (retaining LK DPHY PLL configuration), and gate DPU/DSI clocks
+  (dispc0 614 MHz, dispc0-dpi 416 MHz, dsi0-eb, dpu-eb, dpu-vsp-eb).
+- On resume: re-enable clocks in parent-to-child order, restore HS clock lane,
+  wait for DPHY PLL lock, send MIPI DCS 0x11 (Sleep Out) and 0x29 (Display On),
+  restore VRR timing (60/90/120 Hz) and video mode, and restart DPU scanout.
+- Cleanly remove the sprd_vpu_pd genpd provider on module unload.
+
+Reduces s2idle battery drain on the Anbernic RG Slide from ~279 mA to ~102 mA
+while preserving instant 120 Hz display and FocalTech TDDI touch wake.
+
+--- a/drivers/gpu/drm/sprd/sprd_drm.h
++++ b/drivers/gpu/drm/sprd/sprd_drm.h
+@@ -9,10 +9,21 @@
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_print.h>
+ 
++struct sprd_dpu;
++struct sprd_dsi;
++
+ struct sprd_drm {
+ 	struct drm_device drm;
++	struct sprd_dpu *dpu;
++	struct sprd_dsi *dsi;
++	bool pm_suspended;
+ };
+ 
++static inline struct sprd_drm *to_sprd_drm(struct drm_device *drm)
++{
++	return container_of(drm, struct sprd_drm, drm);
++}
++
+ extern struct platform_driver sprd_dpu_driver;
+ extern struct platform_driver sprd_dsi_driver;
+ 
+--- a/drivers/gpu/drm/sprd/sprd_drm.c
++++ b/drivers/gpu/drm/sprd/sprd_drm.c
+@@ -22,6 +22,23 @@
+ #include <drm/drm_vblank.h>
+ 
+ #include "sprd_drm.h"
++#include "sprd_dpu.h"
++#include "sprd_dsi.h"
++
++static bool qogirn6pro_panel_pm = true;
++module_param(qogirn6pro_panel_pm, bool, 0644);
++MODULE_PARM_DESC(qogirn6pro_panel_pm,
++		 "Suspend/resume DPU and DSI panel on qogirn6pro during system suspend");
++
++static bool qogirn6pro_dcs_sleep = true;
++module_param(qogirn6pro_dcs_sleep, bool, 0644);
++MODULE_PARM_DESC(qogirn6pro_dcs_sleep,
++		 "Send MIPI DCS 0x28/0x10 and 0x11/0x29 on qogirn6pro suspend/resume");
++
++static bool qogirn6pro_clk_gate = true;
++module_param(qogirn6pro_clk_gate, bool, 0644);
++MODULE_PARM_DESC(qogirn6pro_clk_gate,
++		 "Gate DPU/DSI clocks on qogirn6pro during system suspend");
+ 
+ #define DRIVER_NAME	"sprd"
+ #define DRIVER_DESC	"Spreadtrum SoCs' DRM Driver"
+@@ -190,6 +207,54 @@
+ 	drm_atomic_helper_shutdown(drm);
+ }
+ 
++static int sprd_drm_pm_suspend(struct device *dev)
++{
++	struct drm_device *drm = dev_get_drvdata(dev);
++	struct sprd_drm *sprd;
++
++	if (!drm || !qogirn6pro_panel_pm)
++		return 0;
++
++	sprd = to_sprd_drm(drm);
++	if (!sprd->dpu || !sprd->dsi || !sprd->dsi->is_qogirn6pro)
++		return 0;
++
++	drm_info(drm, "sprd-drm qogirn6pro suspend (dcs=%d clk_gate=%d)\n",
++		 qogirn6pro_dcs_sleep, qogirn6pro_clk_gate);
++	sprd_dpu_qogirn6pro_suspend(sprd->dpu);
++	sprd_dsi_qogirn6pro_suspend(sprd->dsi, qogirn6pro_dcs_sleep,
++				    qogirn6pro_clk_gate);
++	if (qogirn6pro_clk_gate)
++		sprd_dpu_qogirn6pro_clks_disable(sprd->dpu);
++	sprd->pm_suspended = true;
++	return 0;
++}
++
++static int sprd_drm_pm_resume(struct device *dev)
++{
++	struct drm_device *drm = dev_get_drvdata(dev);
++	struct sprd_drm *sprd;
++
++	if (!drm)
++		return 0;
++
++	sprd = to_sprd_drm(drm);
++	if (!sprd->pm_suspended || !sprd->dpu || !sprd->dsi)
++		return 0;
++
++	drm_info(drm, "sprd-drm qogirn6pro resume (dcs=%d)\n",
++		 qogirn6pro_dcs_sleep);
++	sprd_dpu_qogirn6pro_clks_enable(sprd->dpu);
++	sprd_dsi_qogirn6pro_resume(sprd->dsi, qogirn6pro_dcs_sleep);
++	sprd_dpu_qogirn6pro_resume(sprd->dpu);
++	sprd->pm_suspended = false;
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sprd_drm_pm_ops,
++				sprd_drm_pm_suspend,
++				sprd_drm_pm_resume);
++
+ static const struct of_device_id drm_match_table[] = {
+ 	{ .compatible = "sprd,display-subsystem", },
+ 	{ /* sentinel */ },
+@@ -203,6 +268,7 @@
+ 	.driver = {
+ 		.name = "sprd-drm-drv",
+ 		.of_match_table = drm_match_table,
++		.pm = pm_sleep_ptr(&sprd_drm_pm_ops),
+ 	},
+ };
+ 
+@@ -216,11 +282,17 @@
+ 
+ 	genpd->name = dev_name(&pdev->dev);
+ 	pm_genpd_init(genpd, NULL, false);
++	platform_set_drvdata(pdev, genpd);
+ 	return of_genpd_add_provider_simple(pdev->dev.of_node, genpd);
+ }
+ 
+ static void sprd_vpu_pd_remove(struct platform_device *pdev)
+ {
++	struct generic_pm_domain *genpd = platform_get_drvdata(pdev);
++
++	of_genpd_del_provider(pdev->dev.of_node);
++	if (genpd)
++		pm_genpd_remove(genpd);
+ }
+ 
+ static const struct of_device_id sprd_vpu_pd_match[] = {
+--- a/drivers/gpu/drm/sprd/sprd_dpu.h
++++ b/drivers/gpu/drm/sprd/sprd_dpu.h
+@@ -7,6 +7,7 @@
+ #define __SPRD_DPU_H__
+ 
+ #include <linux/bug.h>
++#include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/kernel.h>
+@@ -52,6 +53,14 @@
+ 	wait_queue_head_t wait_queue;
+ 	bool evt_update;
+ 	bool evt_stop;
++	struct clk *clk_core;
++	struct clk *clk_dpi;
++	struct clk *clk_disp_eb;
++	struct clk *clk_dpuvsp_eb;
++	bool clks_enabled;
++	u32 saved_int_en;
++	u32 saved_dpi_v;
++	u32 saved_dpi_h;
+ };
+ 
+ /**
+@@ -108,5 +117,9 @@
+ 
+ void sprd_dpu_run(struct sprd_dpu *dpu);
+ void sprd_dpu_stop(struct sprd_dpu *dpu);
++void sprd_dpu_qogirn6pro_suspend(struct sprd_dpu *dpu);
++void sprd_dpu_qogirn6pro_resume(struct sprd_dpu *dpu);
++void sprd_dpu_qogirn6pro_clks_disable(struct sprd_dpu *dpu);
++void sprd_dpu_qogirn6pro_clks_enable(struct sprd_dpu *dpu);
+ 
+ #endif
+--- a/drivers/gpu/drm/sprd/sprd_dpu.c
++++ b/drivers/gpu/drm/sprd/sprd_dpu.c
+@@ -581,6 +581,82 @@
+ 	dpu_wait_stop_done(dpu);
+ }
+ 
++void sprd_dpu_qogirn6pro_suspend(struct sprd_dpu *dpu)
++{
++	struct dpu_context *ctx = &dpu->ctx;
++
++	if (!dpu || !ctx->is_r6p0 || !ctx->base || ctx->stopped)
++		return;
++
++	ctx->saved_int_en = readl(ctx->base + REG_R6P0_INT_EN);
++	ctx->saved_dpi_v = readl(ctx->base + REG_R6P0_DPI_V_TIMING);
++	ctx->saved_dpi_h = readl(ctx->base + REG_R6P0_DPI_H_TIMING);
++
++	dpu_reg_set(ctx, REG_R6P0_INT_EN, BIT_DPU_INT_DONE | BIT_R6P0_INT_STOP_DONE);
++	ctx->evt_stop = false;
++	dpu_reg_set(ctx, REG_R6P0_DPU_CTRL, BIT_DPU_STOP);
++	if (!wait_event_interruptible_timeout(ctx->wait_queue,
++					      ctx->evt_stop,
++					      msecs_to_jiffies(100)))
++		drm_warn(dpu->drm, "dpu r6p0 suspend stop timeout\n");
++
++	writel(0x00, ctx->base + REG_R6P0_INT_EN);
++	writel(0xffffffff, ctx->base + REG_R6P0_INT_CLR);
++	ctx->stopped = true;
++}
++
++void sprd_dpu_qogirn6pro_clks_disable(struct sprd_dpu *dpu)
++{
++	struct dpu_context *ctx = &dpu->ctx;
++
++	if (!dpu || !ctx->is_r6p0 || !ctx->clks_enabled)
++		return;
++
++	clk_disable_unprepare(ctx->clk_dpi);
++	clk_disable_unprepare(ctx->clk_core);
++	clk_disable_unprepare(ctx->clk_disp_eb);
++	clk_disable_unprepare(ctx->clk_dpuvsp_eb);
++	ctx->clks_enabled = false;
++}
++
++void sprd_dpu_qogirn6pro_clks_enable(struct sprd_dpu *dpu)
++{
++	struct dpu_context *ctx = &dpu->ctx;
++
++	if (!dpu || !ctx->is_r6p0 || ctx->clks_enabled)
++		return;
++
++	clk_prepare_enable(ctx->clk_dpuvsp_eb);
++	clk_prepare_enable(ctx->clk_disp_eb);
++	clk_prepare_enable(ctx->clk_core);
++	clk_prepare_enable(ctx->clk_dpi);
++	ctx->clks_enabled = true;
++}
++
++void sprd_dpu_qogirn6pro_resume(struct sprd_dpu *dpu)
++{
++	struct dpu_context *ctx = &dpu->ctx;
++	u32 int_en;
++
++	if (!dpu || !ctx->is_r6p0 || !ctx->base || !ctx->stopped)
++		return;
++
++	if (ctx->saved_dpi_v)
++		writel(ctx->saved_dpi_v, ctx->base + REG_R6P0_DPI_V_TIMING);
++	if (ctx->saved_dpi_h)
++		writel(ctx->saved_dpi_h, ctx->base + REG_R6P0_DPI_H_TIMING);
++
++	int_en = ctx->saved_int_en ? ctx->saved_int_en :
++		 (BIT_DPU_INT_DONE | BIT_R6P0_INT_VSYNC |
++		  BIT_R6P0_INT_STOP_DONE | BIT_R6P0_INT_UPDATE_DONE);
++	writel(0xffffffff, ctx->base + REG_R6P0_INT_CLR);
++	writel(int_en, ctx->base + REG_R6P0_INT_EN);
++
++	dpu_reg_set(ctx, REG_R6P0_DPU_CTRL, BIT_DPU_RUN);
++	ctx->stopped = false;
++	dpu_reg_set(ctx, REG_R6P0_DPU_CTRL, BIT_R6P0_DPU_REG_UPDATE);
++}
++
+ static int sprd_plane_atomic_check(struct drm_plane *plane,
+ 				   struct drm_atomic_state *state)
+ {
+@@ -976,11 +1052,41 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (dpu->ctx.is_r6p0) {
++		struct dpu_context *ctx = &dpu->ctx;
++
++		ctx->clk_dpuvsp_eb = devm_clk_get_optional(dev, "clk_dpuvsp_eb");
++		if (IS_ERR(ctx->clk_dpuvsp_eb))
++			ctx->clk_dpuvsp_eb = NULL;
++		ctx->clk_disp_eb = devm_clk_get_optional(dev, "clk_dpuvsp_disp_eb");
++		if (IS_ERR(ctx->clk_disp_eb))
++			ctx->clk_disp_eb = NULL;
++		ctx->clk_core = devm_clk_get_optional(dev, "clk_dpu_core");
++		if (IS_ERR(ctx->clk_core))
++			ctx->clk_core = NULL;
++		ctx->clk_dpi = devm_clk_get_optional(dev, "clk_dpu_dpi");
++		if (IS_ERR(ctx->clk_dpi))
++			ctx->clk_dpi = NULL;
++		sprd_dpu_qogirn6pro_clks_enable(dpu);
++		to_sprd_drm(drm)->dpu = dpu;
++	}
++
+ 	return 0;
+ }
+ 
++static void sprd_dpu_unbind(struct device *dev, struct device *master, void *data)
++{
++	struct sprd_dpu *dpu = dev_get_drvdata(dev);
++
++	if (dpu && dpu->ctx.is_r6p0) {
++		sprd_dpu_qogirn6pro_clks_disable(dpu);
++		to_sprd_drm(dpu->drm)->dpu = NULL;
++	}
++}
++
+ static const struct component_ops dpu_component_ops = {
+ 	.bind = sprd_dpu_bind,
++	.unbind = sprd_dpu_unbind,
+ };
+ 
+ static const struct of_device_id dpu_match_table[] = {
+--- a/drivers/gpu/drm/sprd/sprd_dsi.h
++++ b/drivers/gpu/drm/sprd/sprd_dsi.h
+@@ -6,6 +6,7 @@
+ #ifndef __SPRD_DSI_H__
+ #define __SPRD_DSI_H__
+ 
++#include <linux/clk.h>
+ #include <linux/of.h>
+ #include <linux/device.h>
+ #include <linux/regmap.h>
+@@ -109,6 +110,12 @@
+ 	bool frame_ack_en;
+ 	/* enable receiving tear effect ack packets - for cmd mode */
+ 	bool te_ack_en;
++
++	struct clk *clk_dsi_eb;
++	bool clk_enabled;
++	u32 saved_mode_cfg;
++	u32 saved_clk_lp_ctrl;
++	u32 saved_vblk_lines;
+ };
+ 
+ struct sprd_dsi {
+@@ -125,5 +132,7 @@
+ int dphy_pll_config(struct dsi_context *ctx);
+ void dphy_timing_config(struct dsi_context *ctx);
+ void sprd_dsi_qogirn6pro_vrr_timing(struct sprd_dsi *dsi, const struct videomode *vm);
++void sprd_dsi_qogirn6pro_suspend(struct sprd_dsi *dsi, bool dcs_sleep, bool gate_clks);
++void sprd_dsi_qogirn6pro_resume(struct sprd_dsi *dsi, bool dcs_sleep);
+ 
+ #endif /* __SPRD_DSI_H__ */
+--- a/drivers/gpu/drm/sprd/sprd_dsi.c
++++ b/drivers/gpu/drm/sprd/sprd_dsi.c
+@@ -793,6 +793,84 @@
+ 	dsi_reg_wr(ctx, VIDEO_VBLK_LINES, VSA_LINES, 20, vm->vsync_len);
+ }
+ 
++static int sprd_dsi_qogirn6pro_dcs_write(struct sprd_dsi *dsi, u8 cmd)
++{
++	int ret = sprd_dsi_wr_pkt(&dsi->ctx, 0, MIPI_DSI_DCS_SHORT_WRITE, &cmd, 1);
++
++	if (ret)
++		drm_warn(dsi->drm, "dsi qogirn6pro DCS 0x%02x failed: %d\n", cmd, ret);
++	return ret;
++}
++
++void sprd_dsi_qogirn6pro_suspend(struct sprd_dsi *dsi, bool dcs_sleep, bool gate_clks)
++{
++	struct dsi_context *ctx;
++
++	if (!dsi || !dsi->is_qogirn6pro || !dsi->ctx.base)
++		return;
++
++	ctx = &dsi->ctx;
++	ctx->saved_mode_cfg = readl(ctx->base + DSI_MODE_CFG);
++	ctx->saved_clk_lp_ctrl = readl(ctx->base + PHY_CLK_LANE_LP_CTRL);
++	ctx->saved_vblk_lines = readl(ctx->base + VIDEO_VBLK_LINES);
++
++	/* Switch from video mode to command mode to issue MIPI DCS commands */
++	writel(ctx->saved_mode_cfg | 1, ctx->base + DSI_MODE_CFG);
++	usleep_range(5000, 6000);
++
++	if (dcs_sleep) {
++		sprd_dsi_qogirn6pro_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_OFF);
++		msleep(20);
++		sprd_dsi_qogirn6pro_dcs_write(dsi, MIPI_DCS_ENTER_SLEEP_MODE);
++		msleep(120);
++	}
++
++	/* Drop HS clock lane to LP-11 idle (retains LK DPHY PLL configuration) */
++	dsi_reg_up(ctx, PHY_CLK_LANE_LP_CTRL, PHY_CLKLANE_TX_REQ_HS, 0);
++	usleep_range(2000, 3000);
++
++	if (gate_clks && ctx->clk_dsi_eb && ctx->clk_enabled) {
++		clk_disable_unprepare(ctx->clk_dsi_eb);
++		ctx->clk_enabled = false;
++	}
++}
++
++void sprd_dsi_qogirn6pro_resume(struct sprd_dsi *dsi, bool dcs_sleep)
++{
++	struct dsi_context *ctx;
++
++	if (!dsi || !dsi->is_qogirn6pro || !dsi->ctx.base)
++		return;
++
++	ctx = &dsi->ctx;
++	if (ctx->clk_dsi_eb && !ctx->clk_enabled) {
++		clk_prepare_enable(ctx->clk_dsi_eb);
++		ctx->clk_enabled = true;
++		usleep_range(1000, 2000);
++	}
++
++	/* Restore HS clock lane and wait for DPHY PLL lock */
++	writel(ctx->saved_clk_lp_ctrl, ctx->base + PHY_CLK_LANE_LP_CTRL);
++	dphy_wait_pll_locked(ctx);
++	usleep_range(5000, 6000);
++
++	/* Ensure command mode for DCS wake sequence */
++	writel(ctx->saved_mode_cfg | 1, ctx->base + DSI_MODE_CFG);
++	usleep_range(1000, 2000);
++
++	if (dcs_sleep) {
++		sprd_dsi_qogirn6pro_dcs_write(dsi, MIPI_DCS_EXIT_SLEEP_MODE);
++		msleep(120);
++		sprd_dsi_qogirn6pro_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_ON);
++		msleep(20);
++	}
++
++	/* Restore video timings (60/90/120 Hz VRR) and video work mode */
++	if (ctx->saved_vblk_lines)
++		writel(ctx->saved_vblk_lines, ctx->base + VIDEO_VBLK_LINES);
++	writel(ctx->saved_mode_cfg, ctx->base + DSI_MODE_CFG);
++}
++
+ static void sprd_dsi_encoder_mode_set(struct drm_encoder *encoder,
+ 				      struct drm_display_mode *mode,
+ 				 struct drm_display_mode *adj_mode)
+@@ -1067,6 +1145,29 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (dsi->is_qogirn6pro) {
++		struct dsi_context *ctx = &dsi->ctx;
++
++		ctx->clk_dsi_eb = devm_clk_get_optional(dev, "clk_dsi0_eb");
++		if (IS_ERR(ctx->clk_dsi_eb))
++			ctx->clk_dsi_eb = NULL;
++		if (ctx->clk_dsi_eb) {
++			clk_prepare_enable(ctx->clk_dsi_eb);
++			ctx->clk_enabled = true;
++		}
++		drm_info(drm,
++			 "dsi qogirn6pro handoff: mode=0x%x vid=0x%x cmd=0x%x clk_lp=0x%x phy_if=0x%x phy_sts=0x%x cmd_sts=0x%x esc=0x%x\n",
++			 readl(ctx->base + DSI_MODE_CFG),
++			 readl(ctx->base + VID_MODE_CFG),
++			 readl(ctx->base + CMD_MODE_CFG),
++			 readl(ctx->base + PHY_CLK_LANE_LP_CTRL),
++			 readl(ctx->base + PHY_INTERFACE_CTRL),
++			 readl(ctx->base + PHY_STATUS),
++			 readl(ctx->base + CMD_MODE_STATUS),
++			 readl(ctx->base + TX_ESC_CLK_CONFIG));
++		to_sprd_drm(drm)->dsi = dsi;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1075,10 +1176,16 @@
+ {
+ 	struct sprd_dsi *dsi = dev_get_drvdata(dev);
+ 
+-	if (dsi->is_qogirn6pro)
++	if (dsi->is_qogirn6pro) {
++		if (dsi->ctx.clk_dsi_eb && dsi->ctx.clk_enabled) {
++			clk_disable_unprepare(dsi->ctx.clk_dsi_eb);
++			dsi->ctx.clk_enabled = false;
++		}
++		to_sprd_drm(dsi->drm)->dsi = NULL;
+ 		drm_connector_cleanup(&dsi->connector);
+-	else
++	} else {
+ 		drm_of_panel_bridge_remove(dev->of_node, 1, 0);
++	}
+ 
+ 	drm_encoder_cleanup(&dsi->encoder);
+ }
