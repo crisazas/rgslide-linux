@@ -365,6 +365,7 @@ sudo chmod 0600 "$STAGE/etc/wpa_supplicant/wpa_supplicant-nl80211-wlan0.conf"
 # Ensure system directories are root-owned and zero Stage 1 paths exist
 sudo chown -R 0:0 "$MOD_BASE" "$STAGE/usr/local" "$STAGE/usr/share/rgslide" \
     "$STAGE/etc/bluetooth" "$STAGE/etc/udev" "$STAGE/etc/systemd" \
+    "$STAGE/etc/pam.d/rgslide-session" \
     "$STAGE/etc/asound.conf" "$STAGE/etc/default/rgslide-display" \
     "$STAGE/etc/rgslide-fan.conf" "$STAGE/etc/retroarch.cfg" \
     "$STAGE/etc/rgslide-mainline-retroarch.cfg" 2>/dev/null || true

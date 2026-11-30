@@ -46,11 +46,13 @@ RGSLIDE_GC_CONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x
 
 LABWC_PID=""
 SPLASH_PID=""
+OSK_PID=""
 OWNED_LABWC=0
 STOP_DROIDLOOM_ON_EXIT=0
 
 log() {
     printf '[rgslide-droidloom] %s\n' "$*" >&2
+    printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> /tmp/rgslide-droidloom.log 2>/dev/null || true
 }
 
 buzz() {
@@ -146,6 +148,7 @@ start_labwc() {
         systemctl --user set-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP=labwc 2>/dev/null || true
         OWNED_LABWC=0
         apply_wayland_refresh
+        start_osk
         return 0
     fi
 
@@ -171,6 +174,7 @@ start_labwc() {
             export XDG_CURRENT_DESKTOP="labwc"
             systemctl --user set-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_CURRENT_DESKTOP=labwc 2>/dev/null || true
             apply_wayland_refresh
+            start_osk
             return 0
         fi
         sleep 0.1
@@ -178,6 +182,42 @@ start_labwc() {
 
     log "timed out waiting for labwc Wayland socket"
     return 1
+}
+
+start_osk() {
+    command -v squeekboard >/dev/null 2>&1 || return 0
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    if pgrep -x squeekboard >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v gsettings >/dev/null 2>&1; then
+        gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true >/dev/null 2>&1 || true
+        local cur_sources=""
+        cur_sources="$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
+        if [ -z "$cur_sources" ] || [ "$cur_sources" = "@a(ss) []" ] || [ "$cur_sources" = "[]" ]; then
+            local lang="es"
+            [ -r /etc/default/rgslide-lang ] && lang="$(sed -n 's/^[[:space:]]*LANG=\([a-zA-Z]*\).*/\1/p' /etc/default/rgslide-lang | tail -n1)"
+            if [ "$lang" = "en" ]; then
+                gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'es')]" >/dev/null 2>&1 || true
+            else
+                gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'es'), ('xkb', 'us')]" >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+    GDK_BACKEND=wayland \
+    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+        /usr/bin/squeekboard >/tmp/rgslide-squeekboard.log 2>&1 &
+    OSK_PID=$!
+    log "started Wayland on-screen keyboard (squeekboard pid=${OSK_PID})"
+}
+
+stop_osk() {
+    if [ -n "$OSK_PID" ]; then
+        kill -TERM "$OSK_PID" 2>/dev/null || true
+        wait "$OSK_PID" 2>/dev/null || true
+        OSK_PID=""
+    fi
+    pkill -x squeekboard 2>/dev/null || true
 }
 
 start_splash() {
@@ -253,6 +293,7 @@ open_control_panel() {
 
 stop_labwc() {
     stop_splash
+    stop_osk
     if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ]; then
         if kill -0 "$LABWC_PID" 2>/dev/null; then
             kill -TERM "$LABWC_PID" 2>/dev/null || true
@@ -476,7 +517,9 @@ launch_package_with_retry() {
 maybe_install_missing_builtin_pkg() {
     local pkg="$1"
     [ "$pkg" = "me.zhanghai.android.files" ] || return 0
-    if droidloomctl applications 2>/dev/null | grep -q "me\.zhanghai\.android\.files"; then
+    local apps_list=""
+    apps_list="$(droidloomctl applications 2>/dev/null || true)"
+    if printf '%s\n' "$apps_list" | grep -q "me\.zhanghai\.android\.files"; then
         return 0
     fi
     local cand=""

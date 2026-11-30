@@ -50,7 +50,7 @@ ARCH_PKGS="base systemd systemd-sysvcompat sudo openssh e2fsprogs kmod \
   openal libvorbis libmodplug opusfile libtheora noto-fonts ttf-dejavu \
   libinih ffmpeg freetype2 harfbuzz icu retroarch squashfuse fuse3 weston \
   xorg-xwayland"
-DROIDLOOM_PKGS="labwc seatd wayland-utils wlr-randr grim thunar adwaita-icon-theme \
+DROIDLOOM_PKGS="labwc seatd wayland-utils wlr-randr grim squeekboard thunar adwaita-icon-theme \
   hicolor-icon-theme python-gobject android-tools droidloom-runtime droidloom-image"
 if [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
     DROIDLOOM_PKGS="$DROIDLOOM_PKGS droidloom-gapps"
@@ -80,7 +80,7 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
    [ ! -x "$BASE_DIR/usr/bin/wireplumber" ]; then
     NEED_BASE=1
 fi
-if [ "$WITH_DROIDLOOM" = "1" ] && { [ ! -x "$BASE_DIR/usr/bin/droidloomd" ] || [ ! -x "$BASE_DIR/usr/bin/labwc" ] || [ ! -x "$BASE_DIR/usr/bin/thunar" ]; }; then
+if [ "$WITH_DROIDLOOM" = "1" ] && { [ ! -x "$BASE_DIR/usr/bin/droidloomd" ] || [ ! -x "$BASE_DIR/usr/bin/labwc" ] || [ ! -x "$BASE_DIR/usr/bin/squeekboard" ] || [ ! -x "$BASE_DIR/usr/bin/thunar" ]; }; then
     NEED_BASE=1
 fi
 
@@ -397,9 +397,10 @@ Environment=DROIDLOOM_MODE=mobile
 EOF
 
     # First-boot hardware setup: generates /etc/droidloom/cell.json on real RG Slide hardware,
-    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), mounts
-    # host /home/console/ROMs and /home/console/Downloads into Android shared storage, and
-    # overrides Droidloom's IME setup so AOSP LatinIME stays enabled for touch input.
+    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), and mounts
+    # host /home/console/ROMs and /home/console/Downloads into Android shared storage.
+    # Keeps upstream DroidloomIME (HostInputMethod) enabled so Android text fields drive
+    # squeekboard natively via Wayland zwp_text_input_v3 / zwp_input_method_v2.
     sudo tee "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot" >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
@@ -415,7 +416,6 @@ fi
 if [ -f /etc/droidloom/cell.json ]; then
     python3 - <<'PY'
 import json
-import os
 
 p = "/etc/droidloom/cell.json"
 d = json.load(open(p))
@@ -425,25 +425,6 @@ d["shared_storage_directories"] = [
     {"source": "/home/console/ROMs", "android_name": "ROMs", "host_gid": 1000},
     {"source": "/home/console/Downloads", "android_name": "LinuxDownloads", "host_gid": 1000},
 ]
-
-# Enable AOSP on-screen touch keyboard (LatinIME) inside Droidloom
-ime_dir = "/usr/share/rgslide/droidloom"
-upstream_rc = "/usr/lib/droidloom/current/ime/droidloom-framework.rc"
-custom_rc = "/etc/droidloom/rgslide-framework.rc"
-if os.path.isfile(os.path.join(ime_dir, "ime-setup")) and os.path.isfile(upstream_rc):
-    rc_text = open(upstream_rc).read().replace(
-        "/droidloom/ime/setup", "/droidloom/rgslide/ime-setup"
-    )
-    with open(custom_rc, "w") as f:
-        f.write(rc_text)
-    os.chmod(custom_rc, 0o644)
-    rdirs = d.setdefault("android_runtime_directories", [])
-    if not any(x.get("target") == "/droidloom/rgslide" for x in rdirs):
-        rdirs.append({"source": ime_dir, "target": "/droidloom/rgslide"})
-    for ov in d.get("android_file_overrides", []):
-        if ov.get("target") == "/vendor/etc/init/droidloom-framework.rc":
-            ov["source"] = custom_rc
-
 json.dump(d, open(p, "w"), indent=2)
 PY
 fi
