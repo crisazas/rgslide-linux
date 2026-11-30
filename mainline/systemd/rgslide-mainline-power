@@ -14,7 +14,15 @@ import os
 import sys
 
 CONF_PATH = "/etc/default/rgslide-power"
+GPU_DVFS_PARAM = "/sys/module/panfrost/parameters/sprd_dvfs_index"
 VALID_PROFILES = ("powersave", "balanced", "performance")
+
+GPU_DVFS_MAP = {
+    "powersave": 4,    # 512 MHz @ 0.70 V
+    "balanced": 6,     # 858 MHz @ 0.80 V (full Mali-G57 clock)
+    "performance": 6,  # 858 MHz @ 0.80 V (full Mali-G57 clock)
+}
+GPU_FREQ_MHZ = {3: 384, 4: 512, 5: 686, 6: 858}
 
 # Target max frequencies (kHz) per cpufreq policy in powersave mode (T820 / ums9620):
 #   policy0: 4x Cortex-A55 (max 2184000 -> cap 1404000)
@@ -109,6 +117,9 @@ def apply_profile(profile):
         if target_max:
             if not write_text(os.path.join(pdir, "scaling_max_freq"), target_max):
                 ok = False
+
+    if os.path.exists(GPU_DVFS_PARAM):
+        write_text(GPU_DVFS_PARAM, GPU_DVFS_MAP.get(profile, 6))
     return ok
 
 
@@ -123,6 +134,11 @@ def print_status():
         cur_mhz = f"{int(cur)//1000}" if cur.isdigit() else "?"
         max_mhz = f"{int(mx)//1000}" if mx.isdigit() else "?"
         print(f"{name}: gov={gov} cur={cur_mhz}MHz max={max_mhz}MHz")
+    gpu_raw = read_text(GPU_DVFS_PARAM)
+    if gpu_raw.isdigit():
+        idx = int(gpu_raw)
+        mhz = GPU_FREQ_MHZ.get(idx, 0)
+        print(f"gpu: {mhz}MHz (sprd_dvfs_index={idx})")
 
 
 def main():

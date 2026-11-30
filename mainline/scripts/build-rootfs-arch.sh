@@ -397,27 +397,26 @@ Environment=DROIDLOOM_MODE=mobile
 EOF
 
     # First-boot hardware setup: generates /etc/droidloom/cell.json on real RG Slide hardware,
-    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), and mounts
-    # host /home/console/ROMs and /home/console/Downloads into Android shared storage.
+    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), mounts
+    # host /home/console/ROMs and /home/console/Downloads into Android shared storage, and
+    # overrides Droidloom's IME setup so AOSP LatinIME stays enabled for touch input.
     sudo tee "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot" >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
 mkdir -p /home/console/ROMs/android/apks/installed /home/console/ROMs/android/apks/failed /home/console/Downloads
 chown -R 1000:1000 /home/console/ROMs /home/console/Downloads
 chmod 2775 /home/console/ROMs /home/console/Downloads
-if [ -f /etc/droidloom/cell.json ]; then
-    exit 0
+if [ ! -f /etc/droidloom/cell.json ] && [ -x /usr/lib/droidloom/droidloom-package-helper ]; then
+    /usr/lib/droidloom/droidloom-package-helper setup \
+        --uid 1000 \
+        --data-home /home/console/.local/share \
+        --state-home /home/console/.local/state
 fi
-if [ ! -x /usr/lib/droidloom/droidloom-package-helper ]; then
-    exit 0
-fi
-/usr/lib/droidloom/droidloom-package-helper setup \
-    --uid 1000 \
-    --data-home /home/console/.local/share \
-    --state-home /home/console/.local/state
 if [ -f /etc/droidloom/cell.json ]; then
     python3 - <<'PY'
 import json
+import os
+
 p = "/etc/droidloom/cell.json"
 d = json.load(open(p))
 if d.get("graphics_backend") == "drm":
@@ -426,6 +425,25 @@ d["shared_storage_directories"] = [
     {"source": "/home/console/ROMs", "android_name": "ROMs", "host_gid": 1000},
     {"source": "/home/console/Downloads", "android_name": "LinuxDownloads", "host_gid": 1000},
 ]
+
+# Enable AOSP on-screen touch keyboard (LatinIME) inside Droidloom
+ime_dir = "/usr/share/rgslide/droidloom"
+upstream_rc = "/usr/lib/droidloom/current/ime/droidloom-framework.rc"
+custom_rc = "/etc/droidloom/rgslide-framework.rc"
+if os.path.isfile(os.path.join(ime_dir, "ime-setup")) and os.path.isfile(upstream_rc):
+    rc_text = open(upstream_rc).read().replace(
+        "/droidloom/ime/setup", "/droidloom/rgslide/ime-setup"
+    )
+    with open(custom_rc, "w") as f:
+        f.write(rc_text)
+    os.chmod(custom_rc, 0o644)
+    rdirs = d.setdefault("android_runtime_directories", [])
+    if not any(x.get("target") == "/droidloom/rgslide" for x in rdirs):
+        rdirs.append({"source": ime_dir, "target": "/droidloom/rgslide"})
+    for ov in d.get("android_file_overrides", []):
+        if ov.get("target") == "/vendor/etc/init/droidloom-framework.rc":
+            ov["source"] = custom_rc
+
 json.dump(d, open(p, "w"), indent=2)
 PY
 fi
@@ -557,7 +575,8 @@ EOF
         "$HDIR/ROMs/android/02 Install APKs.sh" \
         "$HDIR/ROMs/android/03 Sync Android Apps.sh" \
         "$HDIR/ROMs/settings/07 Gestor de archivos.sh"
-    # Pre-stage open-source Material Files (GPLv3) APK into ~/ROMs/android/apks/ if cached or downloadable
+    # Pre-bundle open-source Material Files (GPLv3) APK into /usr/share/rgslide/apks/
+    # so rgslide-droidloom auto-installs it on first Android boot without manual steps.
     MF_APK="$DL_DIR/MaterialFiles-v1.7.5.apk"
     if [ ! -s "$MF_APK" ] && command -v curl >/dev/null 2>&1; then
         curl -fL --retry 2 --connect-timeout 10 -o "${MF_APK}.part" \
@@ -565,7 +584,14 @@ EOF
             && mv -f "${MF_APK}.part" "$MF_APK" || rm -f "${MF_APK}.part"
     fi
     if [ -s "$MF_APK" ]; then
-        sudo cp -f "$MF_APK" "$HDIR/ROMs/android/apks/MaterialFiles-v1.7.5.apk"
+        sudo install -d "$STAGE/usr/share/rgslide/apks"
+        sudo install -m 0644 "$MF_APK" "$STAGE/usr/share/rgslide/apks/MaterialFiles-v1.7.5.apk"
+        sudo tee "$HDIR/ROMs/android/Material Files.sh" >/dev/null <<'EOF'
+#!/bin/sh
+# RGSLIDE-DROIDLOOM-AUTO
+exec /usr/local/bin/rgslide-droidloom launch me.zhanghai.android.files --component me.zhanghai.android.files/me.zhanghai.android.files.filelist.FileListActivity
+EOF
+        sudo chmod 0755 "$HDIR/ROMs/android/Material Files.sh"
     fi
 
     sudo install -d "$HDIR/Downloads"

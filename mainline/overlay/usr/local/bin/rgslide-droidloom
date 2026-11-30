@@ -36,6 +36,7 @@ STATUS_FILE="/tmp/rgslide-droidloom-status-${UID_NUM}.txt"
 
 ANDROID_DIR="${HOME_DIR}/ROMs/android"
 APKS_DIR="${ANDROID_DIR}/apks"
+PREBUNDLED_APKS_DIR="/usr/share/rgslide/apks"
 INSTALLED_DIR="${APKS_DIR}/installed"
 FAILED_DIR="${APKS_DIR}/failed"
 INSTALL_LOG="${APKS_DIR}/install.log"
@@ -287,6 +288,35 @@ ensure_shared_storage_perms() {
     chmod 2775 "${HOME_DIR}/ROMs" "${HOME_DIR}/Downloads" 2>/dev/null || true
 }
 
+install_prebundled_apks() {
+    local marker="${HOME_DIR}/.config/droidloom/rgslide-preinstalled-v1"
+    [ -d "$PREBUNDLED_APKS_DIR" ] || return 0
+    [ ! -f "$marker" ] || return 0
+
+    shopt -s nullglob
+    local pre_apks=("${PREBUNDLED_APKS_DIR}"/*.apk "${PREBUNDLED_APKS_DIR}"/*.APK)
+    shopt -u nullglob
+    if [ "${#pre_apks[@]}" -eq 0 ]; then
+        return 0
+    fi
+
+    local all_ok=1 apk base
+    for apk in "${pre_apks[@]}"; do
+        base="$(basename "$apk")"
+        update_splash "Installing built-in app: ${base}..."
+        log "auto-installing pre-bundled APK: ${base}"
+        if ! droidloomctl install "$apk" >>"$INSTALL_LOG" 2>&1; then
+            log "failed to auto-install pre-bundled APK: ${base}"
+            all_ok=0
+        fi
+    done
+
+    if [ "$all_ok" -eq 1 ]; then
+        mkdir -p "${HOME_DIR}/.config/droidloom"
+        date -Iseconds > "$marker"
+    fi
+}
+
 ensure_droidloom_ready() {
     ensure_shared_storage_perms
     update_splash "Starting Android 17 runtime..."
@@ -303,6 +333,7 @@ ensure_droidloom_ready() {
             log "applied native RG Slide Android density: 280 dpi"
         fi
     fi
+    install_prebundled_apks
     return 0
 }
 
@@ -364,7 +395,7 @@ sync_shortcuts_from_desktop_and_ctl() {
             [ -n "$name" ] && [ -n "$comp" ] || continue
             pkg="${comp%%/*}"
             case "$pkg" in
-                com.android.settings|com.android.documentsui) continue ;;
+                com.android.settings|com.android.documentsui|com.android.inputmethod.latin) continue ;;
             esac
             safe="$(sanitize_filename "$name")"
             [ -n "$safe" ] || safe="$pkg"
@@ -387,7 +418,7 @@ EOF
             comp="$(sed -n 's/^X-Droidloom-Component=//p' "$df" | head -n1)"
             [ -n "$pkg" ] || continue
             case "$pkg" in
-                com.android.settings|com.android.documentsui) continue ;;
+                com.android.settings|com.android.documentsui|com.android.inputmethod.latin) continue ;;
             esac
             safe="$(sanitize_filename "${name:-$pkg}")"
             [ -n "$safe" ] || safe="$pkg"
@@ -418,9 +449,9 @@ launch_package_with_retry() {
     local pkg="$1"
     shift
     local attempt
-    # Right after cold boot, Android takes 2-5s to finish unlocking User 0 CE
+    # Right after cold boot, Android takes 2-8s to finish unlocking User 0 CE
     # storage and indexing non-Direct-Boot apps (error -92 / no launcher activity).
-    for attempt in $(seq 1 15); do
+    for attempt in $(seq 1 25); do
         if take_flag "$EXIT_FILE" || take_flag "$KILL_FILE"; then
             return 2
         fi
@@ -440,6 +471,26 @@ launch_package_with_retry() {
     done
     log "failed to launch ${pkg}: $(cat /tmp/rgslide-droidloom-launch.log 2>/dev/null || true)"
     return 1
+}
+
+maybe_install_missing_builtin_pkg() {
+    local pkg="$1"
+    [ "$pkg" = "me.zhanghai.android.files" ] || return 0
+    if droidloomctl applications 2>/dev/null | grep -q "me\.zhanghai\.android\.files"; then
+        return 0
+    fi
+    local cand=""
+    for cand in \
+        "${PREBUNDLED_APKS_DIR}"/MaterialFiles-*.apk \
+        "${APKS_DIR}"/MaterialFiles-*.apk \
+        "${INSTALLED_DIR}"/MaterialFiles-*.apk; do
+        if [ -f "$cand" ]; then
+            update_splash "Installing Material Files..."
+            log "Material Files missing; installing ${cand}"
+            droidloomctl install "$cand" >>"$INSTALL_LOG" 2>&1 || true
+            return 0
+        fi
+    done
 }
 
 cmd_launch() {
@@ -464,6 +515,7 @@ cmd_launch() {
         return 1
     fi
 
+    maybe_install_missing_builtin_pkg "$pkg"
     update_splash "Opening ${pkg}..."
     local lrc=0
     launch_package_with_retry "$pkg" "${extra_args[@]}" || lrc=$?

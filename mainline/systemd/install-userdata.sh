@@ -122,11 +122,14 @@ EOF
         chmod 0755 "$ROOT/etc/bluetooth" 2>/dev/null || true
         chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
             "$BIN/rgslide-mainline-port-launch" "$BIN/rgslide-mainline-westonwrap.sh" \
+            "$BIN/rgslide-droidloom" \
             "$SBIN/rgslide-resize" \
             "$SBIN/rgslide-rumble" "$SBIN/rgslide-clock" \
             "$ROOT/usr/sbin/mount.squashfs" \
             "$ROOT/usr/local/lib/rgslide/ctl.py" \
             "$ROOT/usr/local/lib/rgslide/hotkey-launch.py" \
+            "$ROOT/usr/local/lib/rgslide/droidloom-splash.py" \
+            "$ROOT/usr/share/rgslide/droidloom/ime-setup" \
             "$ROOT/usr/share/rgslide/ports/PortMaster.sh" 2>/dev/null || true
         ln -sf /usr/local/bin/rgslide-esde-retroarch "$BIN/retroarch"
     fi
