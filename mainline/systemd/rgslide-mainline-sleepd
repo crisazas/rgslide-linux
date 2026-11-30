@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""rgslide-mainline-sleepd: Real s2idle suspend + standby daemon on slider close or Power press.
+"""rgslide-mainline-sleepd: Hardware deep/s2idle suspend + standby daemon on slider close or Power press.
 
 Monitors gpio-keys for Hall slider close/open (KEY_WAKEUP=143: 1=open, 0=closed)
 and short Power button presses (KEY_POWER=116 < 1.5s):
   - Cuts PWM fan via rgslide-mainline-fan (SIGUSR1 + /run/rgslide/sleeping)
   - Blanks display backlight (brightness=0 + bl_power=4)
-  - Pauses (SIGSTOP) active frontend/emulators and switches CPU governors to powersave
-  - Enters real kernel s2idle ("freeze" in /sys/power/state) with spurious-wake
-    filtering (ignores pocket volume bumps / charger plug-in while closed) and
-    automatic fallback to userspace standby if s2idle is unavailable or disabled
-  - On wake: restores governors, processes, backlight, fan, Wi-Fi power_save,
-    and cleanly recovers PipeWire rgslide_speaker + speaker volume
+  - Pauses (SIGSTOP) active frontend/emulators
+  - Enters hardware PSCI deep suspend ("mem" with mem_sleep=deep, falling back to
+    s2idle "freeze" or userspace standby) with spurious-wake filtering (ignores
+    pocket volume bumps / charger plug-in while closed)
+  - On wake: restores processes, backlight, fan, and cleanly recovers PipeWire
+    rgslide_speaker + speaker volume
   - Logs sleep duration and average battery drain (mA) from sc27xx-fgu
 
 Optional config: /etc/default/rgslide-sleep
-  SLEEP_MODE=s2idle   # "s2idle" (default) or "standby"
+  SLEEP_MODE=deep      # "deep" (default), "s2idle", or "standby"
+  SLEEP_WIFI_OFF=1     # "1" (default): bring wlan0 down during sleep to prevent wakeups
 """
 import ctypes
 import fcntl
@@ -35,6 +36,7 @@ CONF_PATH = "/etc/default/rgslide-sleep"
 RUN_DIR = "/run/rgslide"
 SLEEP_FLAG = os.path.join(RUN_DIR, "sleeping")
 POWER_STATE_PATH = "/sys/power/state"
+MEM_SLEEP_PATH = "/sys/power/mem_sleep"
 FGU_DIR = "/sys/class/power_supply/sc27xx-fgu"
 VOLUME_BIN = "/usr/local/sbin/rgslide-mainline-volume"
 POWER_BIN = "/usr/local/sbin/rgslide-mainline-power"
@@ -70,6 +72,7 @@ _saved_govs = {}
 _paused_pids = set()
 _sleep_t0 = 0.0
 _sleep_bat0 = None
+_wifi_was_active = False
 _running = True
 
 
@@ -98,6 +101,13 @@ def write_text(path, val):
         return False
 
 
+def boottime_now():
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return time.time()
+
+
 def load_sleep_mode():
     mode = os.environ.get("RGSLIDE_SLEEP_MODE", "").strip().lower()
     if not mode and os.path.exists(CONF_PATH):
@@ -105,13 +115,85 @@ def load_sleep_mode():
             line = line.split("#", 1)[0].strip()
             if line.startswith("SLEEP_MODE="):
                 mode = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
-    if mode not in ("s2idle", "standby"):
-        mode = "s2idle"
+    if mode not in ("deep", "s2idle", "standby"):
+        mode = "deep"
     return mode
 
 
-def s2idle_supported():
-    return "freeze" in read_text(POWER_STATE_PATH).split()
+def load_wifi_sleep_off():
+    val = os.environ.get("RGSLIDE_SLEEP_WIFI_OFF", "").strip().lower()
+    if not val and os.path.exists(CONF_PATH):
+        for line in read_text(CONF_PATH).splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line.startswith("SLEEP_WIFI_OFF="):
+                val = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
+    return val not in ("0", "false", "no", "off")
+
+
+def suspend_wifi():
+    """Stop wpa_supplicant and bring wlan0 down so router broadcasts cannot wake deep sleep."""
+    global _wifi_was_active
+    _wifi_was_active = False
+    if not load_wifi_sleep_off():
+        return
+    try:
+        r = subprocess.run(
+            ["systemctl", "is-active", "--quiet", "rgslide-mainline-wpa.service"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        if r.returncode != 0:
+            return
+        _wifi_was_active = True
+        subprocess.run(
+            ["systemctl", "stop", "rgslide-mainline-wpa.service"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        subprocess.run(
+            ["ip", "link", "set", "wlan0", "down"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def resume_wifi():
+    global _wifi_was_active
+    if not _wifi_was_active:
+        return
+    _wifi_was_active = False
+    try:
+        subprocess.run(
+            ["systemctl", "start", "rgslide-mainline-wpa.service"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def resolve_kernel_sleep_mode(req_mode):
+    states = read_text(POWER_STATE_PATH).split()
+    mem_modes = read_text(MEM_SLEEP_PATH).replace("[", "").replace("]", "").split()
+    if req_mode == "deep":
+        if "mem" in states and "deep" in mem_modes:
+            return "deep"
+        if "freeze" in states:
+            return "s2idle"
+    elif req_mode == "s2idle":
+        if "freeze" in states:
+            return "s2idle"
+    return "standby"
 
 
 def find_bl_dir():
@@ -229,8 +311,9 @@ def apply_power_profile():
 
 
 def recover_post_resume_async(used_s2idle):
-    """Recover PipeWire ALSA DMA stream, speaker volume (non-PW), and Wi-Fi power_save."""
+    """Recover Wi-Fi, PipeWire ALSA DMA stream, and speaker volume asynchronously."""
     def _worker():
+        resume_wifi()
         enable_wifi_powersave()
         if not used_s2idle:
             return
@@ -304,12 +387,12 @@ def set_standby_powersave():
             write_text(g, "powersave")
 
 
-def enter_sleep(bl_dir, reason, for_s2idle=False):
+def enter_sleep(bl_dir, reason, for_kernel_sleep=False):
     global _sleeping, _saved_bl, _saved_govs, _paused_pids, _sleep_t0, _sleep_bat0
     if _sleeping:
         return
     _sleeping = True
-    _sleep_t0 = time.time()
+    _sleep_t0 = boottime_now()
     _sleep_bat0 = read_battery()
     log(f"entering sleep ({reason})")
 
@@ -333,19 +416,21 @@ def enter_sleep(bl_dir, reason, for_s2idle=False):
             pass
 
     _saved_govs = {}
-    # In real s2idle, all CPUs enter cluster-pd anyway; avoid clamping to 614 MHz
-    # powersave so resume runs at full speed with zero post-wake sluggishness.
-    if not for_s2idle:
+    # In real kernel suspend (deep/s2idle), CPUs power down anyway; avoid clamping
+    # to 614 MHz powersave so resume runs at full speed with zero post-wake lag.
+    if for_kernel_sleep:
+        suspend_wifi()
+    else:
         set_standby_powersave()
 
 
-def exit_sleep(bl_dir, reason, used_s2idle=False):
+def exit_sleep(bl_dir, reason, sleep_mode="standby"):
     global _sleeping, _paused_pids, _saved_govs
     if not _sleeping:
         return
     _sleeping = False
 
-    dt = max(0.0, time.time() - _sleep_t0) if _sleep_t0 > 0 else 0.0
+    dt = max(0.0, boottime_now() - _sleep_t0) if _sleep_t0 > 0 else 0.0
     bat1 = read_battery()
     drain_msg = ""
     if _sleep_bat0 and bat1 and dt >= 5.0:
@@ -356,8 +441,7 @@ def exit_sleep(bl_dir, reason, used_s2idle=False):
             drain_msg = f", {c0}%->{c1}%, avg_drain={ma:.1f}mA ({st1})"
         else:
             drain_msg = f", {c0}%->{c1}% ({st1})"
-    mode_tag = "s2idle" if used_s2idle else "standby"
-    log(f"waking from {mode_tag} ({reason}, slept {dt:.1f}s{drain_msg})")
+    log(f"waking from {sleep_mode} ({reason}, slept {dt:.1f}s{drain_msg})")
 
     if _saved_govs:
         if not apply_power_profile():
@@ -383,7 +467,7 @@ def exit_sleep(bl_dir, reason, used_s2idle=False):
         pass
     notify_fan()
 
-    recover_post_resume_async(used_s2idle)
+    recover_post_resume_async(sleep_mode != "standby")
 
 
 def wait_power_release(fd, max_s=1.6):
@@ -402,42 +486,53 @@ def wait_power_release(fd, max_s=1.6):
                     return
 
 
-def run_s2idle_loop(fd, reason):
-    """Stay in kernel s2idle until an intentional wake (slider open or Power press).
+def run_kernel_sleep_loop(fd, reason, sleep_mode):
+    """Stay in kernel deep/s2idle suspend until an intentional wake (slider open or Power press).
 
-    Returns wake reason string, or None to fall back to soft standby.
+    Returns (wake_reason, active_mode), or (None, "standby") to fall back to soft standby.
     """
     # Give rgslide-mainline-fan time to process SIGUSR1 and cut PWM + GPIO_121
     time.sleep(0.06)
     consecutive_err = 0
+    active_mode = sleep_mode
 
     while _running:
         if reason == "slider closed" and key_state(fd, HALL) == 1:
-            return "slider opened"
+            return ("slider opened", active_mode)
 
         drain_events(fd)
         try:
+            if active_mode == "deep":
+                write_text(MEM_SLEEP_PATH, "deep")
+                state_str = "mem\n"
+            else:
+                state_str = "freeze\n"
             with open(POWER_STATE_PATH, "w") as f:
-                f.write("freeze\n")
+                f.write(state_str)
             consecutive_err = 0
         except OSError as e:
             consecutive_err += 1
-            log(f"s2idle write failed ({e}), attempt {consecutive_err}/5")
+            log(f"{active_mode} write failed ({e}), attempt {consecutive_err}/5")
             evs = collect_events(fd, 0.25)
             for code, val in evs:
                 if code == POWER and val == 1:
                     wait_power_release(fd)
-                    return "power key"
+                    return ("power key", active_mode)
                 if code == HALL and val == 1:
-                    return "slider opened"
+                    return ("slider opened", active_mode)
             if reason == "slider closed" and key_state(fd, HALL) == 1:
-                return "slider opened"
+                return ("slider opened", active_mode)
             if consecutive_err >= 5:
-                log("s2idle unavailable; falling back to soft standby")
-                return None
+                if active_mode == "deep" and "freeze" in read_text(POWER_STATE_PATH).split():
+                    log("deep suspend failed; falling back to s2idle")
+                    active_mode = "s2idle"
+                    consecutive_err = 0
+                    continue
+                log(f"{active_mode} unavailable; falling back to soft standby")
+                return (None, "standby")
             continue
 
-        # Kernel resumed from s2idle: gather debounced wake events
+        # Kernel resumed: gather debounced wake events
         evs = collect_events(fd, 0.15)
         saw_power = any(c == POWER and v == 1 for c, v in evs) or (key_state(fd, POWER) == 1)
         saw_hall_open = any(c == HALL and v == 1 for c, v in evs)
@@ -446,24 +541,24 @@ def run_s2idle_loop(fd, reason):
 
         if saw_power:
             wait_power_release(fd)
-            return "power key"
+            return ("power key", active_mode)
 
         if reason == "slider closed":
             if saw_hall_open or hall_now == 1:
-                return "slider opened"
-            log("spurious wake while slider closed; re-entering s2idle")
+                return ("slider opened", active_mode)
+            log(f"spurious wake while slider closed; re-entering {active_mode}")
             continue
 
         # reason == "power key"
         if saw_hall_open:
-            return "slider opened"
+            return ("slider opened", active_mode)
         if saw_hall_close or hall_now == 0:
-            log("slider closed while asleep; staying in s2idle")
+            log(f"slider closed while asleep; staying in {active_mode}")
             reason = "slider closed"
             continue
-        log("spurious wake while asleep; re-entering s2idle")
+        log(f"spurious wake while asleep; re-entering {active_mode}")
 
-    return "daemon exit"
+    return ("daemon exit", active_mode)
 
 
 def main():
@@ -491,13 +586,13 @@ def main():
 
         def do_sleep(reason):
             nonlocal pwr_down_t, wake_cooldown_until
-            mode = load_sleep_mode()
-            use_s2idle = (mode == "s2idle" and s2idle_supported())
-            enter_sleep(bl_dir, reason, for_s2idle=use_s2idle)
-            if use_s2idle:
-                wake_reason = run_s2idle_loop(fd, reason)
+            mode = resolve_kernel_sleep_mode(load_sleep_mode())
+            use_kernel_sleep = mode in ("deep", "s2idle")
+            enter_sleep(bl_dir, reason, for_kernel_sleep=use_kernel_sleep)
+            if use_kernel_sleep:
+                wake_reason, active_mode = run_kernel_sleep_loop(fd, reason, mode)
                 if wake_reason is not None:
-                    exit_sleep(bl_dir, wake_reason, used_s2idle=True)
+                    exit_sleep(bl_dir, wake_reason, sleep_mode=active_mode)
                     drain_events(fd)
                     pwr_down_t = 0.0
                     wake_cooldown_until = time.monotonic() + WAKE_COOLDOWN_S
@@ -524,7 +619,7 @@ def main():
                                 do_sleep("slider closed")
                                 break
                         elif val == 1 and _sleeping:
-                            exit_sleep(bl_dir, "slider opened", used_s2idle=False)
+                            exit_sleep(bl_dir, "slider opened", sleep_mode="standby")
                             wake_cooldown_until = time.monotonic() + WAKE_COOLDOWN_S
                     elif code == POWER:
                         if val == 1:
@@ -535,7 +630,7 @@ def main():
                             pwr_down_t = 0.0
                             if dt < POWER_SHORT_MAX_S:
                                 if _sleeping:
-                                    exit_sleep(bl_dir, "power key", used_s2idle=False)
+                                    exit_sleep(bl_dir, "power key", sleep_mode="standby")
                                     wake_cooldown_until = time.monotonic() + WAKE_COOLDOWN_S
                                 else:
                                     time.sleep(0.10)
@@ -546,7 +641,7 @@ def main():
         finally:
             os.close(fd)
             if _sleeping:
-                exit_sleep(bl_dir, "daemon exit", used_s2idle=False)
+                exit_sleep(bl_dir, "daemon exit", sleep_mode="standby")
 
 
 if __name__ == "__main__":
