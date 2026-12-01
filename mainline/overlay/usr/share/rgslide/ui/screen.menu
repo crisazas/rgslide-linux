@@ -5,5 +5,5 @@ slider|Volumen|0|100|5|rgslide-ctl volume get|rgslide-ctl volume set %d
 choice|Frecuencia de pantalla|rgslide-ctl display get|rgslide-ctl display set %s|60,90,120,auto
 choice|Rendimiento|rgslide-ctl perf get|rgslide-ctl perf set %s|powersave,balanced,performance
 choice|Ventilador|rgslide-ctl fan get|rgslide-ctl fan mode %s|auto,off,silent,low,medium,high,turbo,max
-choice|Tema|rgslide-ctl theme get|rgslide-ctl theme set %s|blue,matrix,green,red,purple,amber,cyan,mono
+choice|Tema|rgslide-ctl theme get|rgslide-ctl theme set %s|mono,blue,matrix,green,red,purple,amber,cyan
 run|Detalle del ventilador y temperatura|rgslide-ctl fan status

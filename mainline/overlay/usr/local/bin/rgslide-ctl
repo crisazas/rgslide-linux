@@ -409,13 +409,13 @@ cmd_display() {
 # ---------- tema de interfaz ----------
 theme_get() {
 	v=$(sed -n 's/^THEME=//p' "$THEMECONF" 2>/dev/null | tail -n 1 | tr -d "\"' ")
-	case "$v" in blue|matrix|green|red|purple|amber|cyan|mono) echo "$v";; *) echo blue;; esac
+	case "$v" in mono|blue|matrix|green|red|purple|amber|cyan) echo "$v";; *) echo mono;; esac
 }
 cmd_theme() {
 	case "${1:-get}" in
 	get) theme_get;;
 	set)
-		case "$2" in blue|matrix|green|red|purple|amber|cyan|mono) ;; *) die "theme set blue|matrix|green|red|purple|amber|cyan|mono";; esac
+		case "$2" in mono|blue|matrix|green|red|purple|amber|cyan) ;; *) die "theme set mono|blue|matrix|green|red|purple|amber|cyan";; esac
 		if [ "$DRY" = 1 ]; then echo "[dry-run] THEME=$2 en $THEMECONF"; return 0; fi
 		printf '# RG Slide panel/OSD color theme\nTHEME=%s\n' "$2" | sudo -n tee "$THEMECONF" >/dev/null || dief "no pude escribir %s" "$THEMECONF"
 		osd_send "theme $2"

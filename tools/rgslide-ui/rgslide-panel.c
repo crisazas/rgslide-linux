@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -43,6 +44,7 @@
 #include "theme.h"
 
 #define PANEL_OPEN_MARKER "/run/rgslide/panel.open"
+#define PANEL_LOCK_PATH   "/run/rgslide/panel.lock"
 
 /* Screen & layout geometry (RG Slide native 1280x960 @ 4.7" ~340 PPI) */
 #define SCR_W 1280
@@ -56,6 +58,7 @@
 
 #define MAX_ITEMS 48
 #define MAX_OPTS 24
+#define MAX_CATS 8
 #define MAX_PADS 8
 #define MAX_JOBS 24
 #define GLYPH_CACHE_SZ 512
@@ -332,6 +335,7 @@ enum { A_UP = 1, A_DOWN = 2, A_LEFT = 4, A_RIGHT = 8, A_A = 16, A_B = 32, A_X = 
 
 typedef struct {
 	int type;
+	int cat; /* -1 = pinned top quick control, 0..ncats-1 = category tab */
 	char *label, *get, *set, *act;
 	int minv, maxv, step, val, cur, nopt, dirty, loaded;
 	char *opt[MAX_OPTS];
@@ -340,6 +344,8 @@ typedef struct {
 typedef struct { char *val, *label, *prompt; } Pick;
 
 static char *mtitle, *statcmd, *stat_text;
+static char *cats[MAX_CATS];
+static int ncats, cur_cat;
 static Item items[MAX_ITEMS];
 static int nitems, sel, mscroll;
 static int mode = M_MENU, viewonly = 0;
@@ -386,6 +392,7 @@ static void load_menu(const char *path)
 	FILE *fp = fopen(path, "r");
 	if (!fp) { fprintf(stderr, "rgslide-panel: cannot open %s\n", path); exit(1); }
 	char line[1024];
+	int active_cat = -1;
 	while (fgets(line, sizeof line, fp)) {
 		line[strcspn(line, "\r\n")] = '\0';
 		char *p = line;
@@ -393,6 +400,13 @@ static void load_menu(const char *path)
 		if (!*p || *p == '#') continue;
 		if (!strncmp(p, "title ", 6)) { mtitle = xstrdup(tr(p + 6)); continue; }
 		if (!strncmp(p, "status ", 7)) { statcmd = xstrdup(p + 7); continue; }
+		if (!strncmp(p, "section|", 8)) {
+			if (ncats < MAX_CATS) {
+				cats[ncats] = xstrdup(tr(p + 8));
+				active_cat = ncats++;
+			}
+			continue;
+		}
 		char *f[8] = {0};
 		int nf = 0;
 		for (char *q = p; nf < 8; ) {
@@ -405,6 +419,7 @@ static void load_menu(const char *path)
 		if (nf < 3 || nitems >= MAX_ITEMS) continue;
 		Item *it = &items[nitems++];
 		memset(it, 0, sizeof *it);
+		it->cat = active_cat;
 		it->label = xstrdup(tr(f[1]));
 		if (!strcmp(f[0], "slider") && nf >= 7) {
 			it->type = T_SLIDER;
@@ -816,25 +831,137 @@ static void draw_text_clip(int x, int baseline_y, int px, int bold, int max_x, c
 	}
 }
 
-/* ---- Layout constants for drawer (sized for 4.7" 1280x960 readability) ---- */
-#define HEADER_H 88
-#define STATUS_H 144
-#define FOOTER_H 58
-#define LIST_Y (HEADER_H + STATUS_H)
-#define LIST_H (SCR_H - LIST_Y - FOOTER_H)
-#define ROW_H 82
-#define VISIBLE_ROWS (LIST_H / ROW_H)
+/* ---- Layout constants & helpers (sized for 4.7" 1280x960 readability) ---- */
+#define HEADER_H 78
+#define STATUS_H 132
+#define FOOTER_H 54
+#define PIN_ROW_H 72
+#define TAB_BAR_H 56
+#define CAT_ROW_H 78
+#define FLAT_ROW_H 82
+
+typedef struct {
+	int pin_y, pin_rh, npin;
+	int tab_y, tab_h;
+	int list_y, list_h, row_h, vis_rows;
+	int pin_idx[MAX_ITEMS];
+	int cat_idx[MAX_ITEMS];
+	int ncat_items;
+} MenuLayout;
+
+static void compute_menu_layout(MenuLayout *ml)
+{
+	memset(ml, 0, sizeof *ml);
+	if (ncats > 0) {
+		for (int i = 0; i < nitems; i++) {
+			if (items[i].cat < 0) ml->pin_idx[ml->npin++] = i;
+			else if (items[i].cat == cur_cat) ml->cat_idx[ml->ncat_items++] = i;
+		}
+		ml->pin_y = HEADER_H + STATUS_H + 2;
+		ml->pin_rh = PIN_ROW_H;
+		ml->tab_y = ml->pin_y + ml->npin * ml->pin_rh + (ml->npin ? 8 : 4);
+		ml->tab_h = TAB_BAR_H;
+		ml->list_y = ml->tab_y + ml->tab_h + 10;
+		ml->list_h = g_sh - ml->list_y - FOOTER_H;
+		ml->row_h = CAT_ROW_H;
+		ml->vis_rows = ml->list_h / ml->row_h;
+		if (ml->vis_rows < 1) ml->vis_rows = 1;
+	} else {
+		for (int i = 0; i < nitems; i++) ml->cat_idx[ml->ncat_items++] = i;
+		ml->list_y = HEADER_H + STATUS_H + 4;
+		ml->list_h = g_sh - ml->list_y - FOOTER_H;
+		ml->row_h = FLAT_ROW_H;
+		ml->vis_rows = ml->list_h / ml->row_h;
+		if (ml->vis_rows < 1) ml->vis_rows = 1;
+	}
+}
+
+static int build_nav_list(int *out)
+{
+	int n = 0;
+	if (ncats > 0) {
+		for (int i = 0; i < nitems; i++) if (items[i].cat < 0) out[n++] = i;
+		for (int i = 0; i < nitems; i++) if (items[i].cat == cur_cat) out[n++] = i;
+	} else {
+		for (int i = 0; i < nitems; i++) out[n++] = i;
+	}
+	return n;
+}
+
+static void draw_item_row(int idx, int rx, int ry, int rw, int rh, int is_sel)
+{
+	Item *it = &items[idx];
+	if (is_sel) {
+		fill_rrect(rx, ry, rw, rh, 14, 245,
+			   g_th->sel_bg.r, g_th->sel_bg.g, g_th->sel_bg.b);
+		fill_rrect(rx, ry + 9, 6, rh - 18, 3, 255,
+			   g_th->accent.r, g_th->accent.g, g_th->accent.b);
+	} else {
+		fill_rrect(rx, ry, rw, rh, 14, 175,
+			   g_th->card_bg.r, g_th->card_bg.g, g_th->card_bg.b);
+	}
+
+	uint8_t tr_c = is_sel ? 255 : g_th->text_hi.r;
+	uint8_t tg_c = is_sel ? 255 : g_th->text_hi.g;
+	uint8_t tb_c = is_sel ? 255 : g_th->text_hi.b;
+	int text_y = ry + rh / 2 + 8;
+
+	if (it->type == T_SLIDER) {
+		draw_text_clip(rx + 22, text_y, 24, is_sel ? 1 : 0, rx + 216, it->label, tr_c, tg_c, tb_c);
+		int bx = rx + 226, bh = 20, by = ry + (rh - bh) / 2, bw = 294;
+		fill_rrect(bx, by, bw, bh, 10, 245,
+			   g_th->track_bg.r, g_th->track_bg.g, g_th->track_bg.b);
+		if (it->loaded) {
+			int span = it->maxv - it->minv;
+			int fw = span > 0 ? (bw * (it->val - it->minv)) / span : 0;
+			if (fw > 0 && fw < 18) fw = 18;
+			if (fw > bw) fw = bw;
+			if (fw > 0) {
+				RgColor fc = is_sel ? g_th->accent : g_th->accent_soft;
+				fill_rrect(bx, by, fw, bh, 10, 255, fc.r, fc.g, fc.b);
+			}
+			char pb[16];
+			snprintf(pb, sizeof pb, "%3d%%", it->val);
+			draw_text_clip(bx + bw + 18, text_y, 23, 1, rx + rw - 10, pb, tr_c, tg_c, tb_c);
+		} else {
+			draw_text_clip(bx + bw + 20, text_y, 23, 0, rx + rw - 10, "...",
+				       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
+		}
+	} else if (it->type == T_CHOICE) {
+		draw_text_clip(rx + 22, text_y, 24, is_sel ? 1 : 0, rx + 368, it->label, tr_c, tg_c, tb_c);
+		char vb[96];
+		if (it->loaded && it->nopt > 0)
+			snprintf(vb, sizeof vb, "< %s >", tr(it->opt[it->cur]));
+		else
+			snprintf(vb, sizeof vb, "...");
+		float vw = measure_text(23, 1, vb);
+		int vx = rx + rw - 20 - (int)vw;
+		if (vx < rx + 372) vx = rx + 372;
+		RgColor vc = is_sel ? g_th->text_hi : g_th->accent;
+		draw_text_clip(vx, text_y, 23, 1, rx + rw - 14, vb, vc.r, vc.g, vc.b);
+	} else {
+		int is_danger = (it->type == T_CONFIRM);
+		uint8_t dr = is_danger && !is_sel ? g_th->danger.r : tr_c;
+		uint8_t dg = is_danger && !is_sel ? g_th->danger.g : tg_c;
+		uint8_t db = is_danger && !is_sel ? g_th->danger.b : tb_c;
+		draw_text_clip(rx + 22, text_y, 24, is_sel ? 1 : 0, rx + rw - 44, it->label, dr, dg, db);
+		draw_text_clip(rx + rw - 34, text_y + 1, 25, 1, rx + rw - 12, ">",
+			       is_sel ? 255 : g_th->text_dim.r,
+			       is_sel ? 255 : g_th->text_dim.g,
+			       is_sel ? 255 : g_th->text_dim.b);
+	}
+}
 
 /* ---- Drawing Views ---- */
 static void draw_status_card(void)
 {
-	int cx = DRAWER_X + 20, cy = HEADER_H + 10, cw = DRAWER_W - 40, ch = STATUS_H - 20;
+	int cx = DRAWER_X + 20, cy = HEADER_H + 8, cw = DRAWER_W - 40, ch = STATUS_H - 16;
 	fill_rrect(cx, cy, cw, ch, 14, 215, g_th->card_bg.r, g_th->card_bg.g, g_th->card_bg.b);
 	fill_rect(cx + 14, cy, cw - 28, 2, 110, g_th->border.r, g_th->border.g, g_th->border.b);
 	const char *s = (stat_text && *stat_text)
 		? stat_text
 		: ((jstat.active && jstat.len > 0) ? jstat.buf : tr("Leyendo estado..."));
-	int y = cy + 28;
+	int y = cy + 26;
 	int line_no = 0;
 	for (const char *p = s; *p && line_no < 4; ) {
 		const char *e = strchr(p, '\n');
@@ -844,9 +971,9 @@ static void draw_status_card(void)
 			if (l >= sizeof ln) l = sizeof ln - 1;
 			memcpy(ln, p, l);
 			ln[l] = '\0';
-			draw_text_clip(cx + 16, y, 20, 0, cx + cw - 14, ln,
+			draw_text_clip(cx + 16, y, 19, 0, cx + cw - 14, ln,
 				       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
-			y += 28;
+			y += 26;
 			line_no++;
 		}
 		if (!e) break;
@@ -854,8 +981,52 @@ static void draw_status_card(void)
 	}
 }
 
+static void draw_tabs(const MenuLayout *ml)
+{
+	if (ncats <= 0) return;
+	int rx = DRAWER_X + 18, ry = ml->tab_y, rw = DRAWER_W - 38, rh = ml->tab_h;
+	fill_rrect(rx, ry, rw, rh, 14, 225, g_th->track_bg.r, g_th->track_bg.g, g_th->track_bg.b);
+	fill_rect(rx + 14, ry + rh - 1, rw - 28, 1, 75, g_th->border.r, g_th->border.g, g_th->border.b);
+
+	/* L / R bumper hint badges */
+	int badge_w = 36;
+	fill_rrect(rx + 6, ry + 12, badge_w - 6, rh - 24, 8, 190,
+		   g_th->pill_bg.r, g_th->pill_bg.g, g_th->pill_bg.b);
+	fill_rrect(rx + rw - badge_w, ry + 12, badge_w - 6, rh - 24, 8, 190,
+		   g_th->pill_bg.r, g_th->pill_bg.g, g_th->pill_bg.b);
+	draw_text_clip(rx + 14, ry + 35, 17, 1, rx + badge_w, "L",
+		       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
+	draw_text_clip(rx + rw - badge_w + 8, ry + 35, 17, 1, rx + rw - 4, "R",
+		       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
+
+	int tx0 = rx + badge_w + 4;
+	int tw_total = rw - (badge_w + 4) * 2;
+	int tw = tw_total / ncats;
+	for (int c = 0; c < ncats; c++) {
+		int cx = tx0 + c * tw;
+		int cw = (c == ncats - 1) ? (tx0 + tw_total - cx) : tw;
+		int active = (c == cur_cat);
+		if (active) {
+			fill_rrect(cx + 3, ry + 5, cw - 6, rh - 10, 11, 245,
+				   g_th->sel_bg.r, g_th->sel_bg.g, g_th->sel_bg.b);
+			fill_rrect(cx + 16, ry + rh - 9, cw - 32, 4, 2, 255,
+				   g_th->accent.r, g_th->accent.g, g_th->accent.b);
+		}
+		float lw = measure_text(21, active ? 1 : 0, cats[c]);
+		int lx = cx + (cw - (int)lw) / 2;
+		if (lx < cx + 6) lx = cx + 6;
+		draw_text_clip(lx, ry + 35, 21, active ? 1 : 0, cx + cw - 6, cats[c],
+			       active ? 255 : g_th->text_dim.r,
+			       active ? 255 : g_th->text_dim.g,
+			       active ? 255 : g_th->text_dim.b);
+	}
+}
+
 static void draw_menu(void)
 {
+	MenuLayout ml;
+	compute_menu_layout(&ml);
+
 	/* Subtle scrim over the left side so the game stays clearly visible */
 	set_rect_flat(0, 0, DRAWER_X, g_sh, 84, 5, 8, 14);
 	/* Frosted dark-glass SteamOS-style right drawer */
@@ -870,99 +1041,55 @@ static void draw_menu(void)
 		  g_th->header_bg.r, g_th->header_bg.g, g_th->header_bg.b);
 	fill_rect(DRAWER_X + 20, HEADER_H - 1, DRAWER_W - 40, 1, 95,
 		  g_th->border.r, g_th->border.g, g_th->border.b);
-	draw_text_clip(DRAWER_X + 26, 57, 32, 1, DRAWER_X + DRAWER_W - 122, mtitle,
+	draw_text_clip(DRAWER_X + 26, 51, 31, 1, DRAWER_X + DRAWER_W - 122, mtitle,
 		       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 
 	/* Close pill (top-right, touch-friendly) */
-	fill_rrect(DRAWER_X + DRAWER_W - 106, 22, 84, 44, 12, 205,
+	fill_rrect(DRAWER_X + DRAWER_W - 104, 18, 82, 42, 12, 205,
 		   g_th->pill_bg.r, g_th->pill_bg.g, g_th->pill_bg.b);
 	const char *cl = "B";
 	float clw = measure_text(22, 1, cl);
-	draw_text_clip(DRAWER_X + DRAWER_W - 106 + (84 - (int)clw) / 2, 52, 22, 1,
+	draw_text_clip(DRAWER_X + DRAWER_W - 104 + (82 - (int)clw) / 2, 47, 22, 1,
 		       DRAWER_X + DRAWER_W - 22, cl, g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 
 	draw_status_card();
 
-	/* Scrollable menu rows */
-	if (sel < mscroll) mscroll = sel;
-	if (sel >= mscroll + VISIBLE_ROWS) mscroll = sel - VISIBLE_ROWS + 1;
+	int rx = DRAWER_X + 18, rw = DRAWER_W - 38;
+
+	/* Pinned top quick sliders (Brightness, Volume) */
+	for (int i = 0; i < ml.npin; i++) {
+		int idx = ml.pin_idx[i];
+		int ry = ml.pin_y + i * ml.pin_rh + 4;
+		draw_item_row(idx, rx, ry, rw, ml.pin_rh - 8, idx == sel);
+	}
+
+	/* Category tabs (when menu has sections) */
+	draw_tabs(&ml);
+
+	/* Keep active category item scrolled into view */
+	int sel_pos = -1;
+	for (int i = 0; i < ml.ncat_items; i++)
+		if (ml.cat_idx[i] == sel) { sel_pos = i; break; }
+	if (sel_pos >= 0) {
+		if (sel_pos < mscroll) mscroll = sel_pos;
+		if (sel_pos >= mscroll + ml.vis_rows) mscroll = sel_pos - ml.vis_rows + 1;
+	}
+	if (mscroll > ml.ncat_items - ml.vis_rows) mscroll = ml.ncat_items - ml.vis_rows;
 	if (mscroll < 0) mscroll = 0;
 
-	for (int i = 0; i < VISIBLE_ROWS && mscroll + i < nitems; i++) {
-		int idx = mscroll + i;
-		Item *it = &items[idx];
-		int ry = LIST_Y + i * ROW_H + 5;
-		int rx = DRAWER_X + 18;
-		int rw = DRAWER_W - 38;
-		int rh = ROW_H - 10;
-		int is_sel = (idx == sel);
-
-		if (is_sel) {
-			fill_rrect(rx, ry, rw, rh, 14, 245,
-				   g_th->sel_bg.r, g_th->sel_bg.g, g_th->sel_bg.b);
-			fill_rrect(rx, ry + 10, 6, rh - 20, 3, 255,
-				   g_th->accent.r, g_th->accent.g, g_th->accent.b);
-		} else {
-			fill_rrect(rx, ry, rw, rh, 14, 175,
-				   g_th->card_bg.r, g_th->card_bg.g, g_th->card_bg.b);
-		}
-
-		uint8_t tr_c = is_sel ? 255 : g_th->text_hi.r;
-		uint8_t tg_c = is_sel ? 255 : g_th->text_hi.g;
-		uint8_t tb_c = is_sel ? 255 : g_th->text_hi.b;
-
-		if (it->type == T_SLIDER) {
-			draw_text_clip(rx + 22, ry + 45, 25, is_sel ? 1 : 0, rx + 216, it->label, tr_c, tg_c, tb_c);
-			int bx = rx + 226, by = ry + 25, bw = 294, bh = 22;
-			fill_rrect(bx, by, bw, bh, 11, 245,
-				   g_th->track_bg.r, g_th->track_bg.g, g_th->track_bg.b);
-			if (it->loaded) {
-				int span = it->maxv - it->minv;
-				int fw = span > 0 ? (bw * (it->val - it->minv)) / span : 0;
-				if (fw > 0 && fw < 18) fw = 18;
-				if (fw > bw) fw = bw;
-				if (fw > 0) {
-					RgColor fc = is_sel ? g_th->accent : g_th->accent_soft;
-					fill_rrect(bx, by, fw, bh, 11, 255, fc.r, fc.g, fc.b);
-				}
-				char pb[16];
-				snprintf(pb, sizeof pb, "%3d%%", it->val);
-				draw_text_clip(bx + bw + 18, ry + 45, 24, 1, rx + rw - 10, pb, tr_c, tg_c, tb_c);
-			} else {
-				draw_text_clip(bx + bw + 20, ry + 45, 24, 0, rx + rw - 10, "...",
-					       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
-			}
-		} else if (it->type == T_CHOICE) {
-			draw_text_clip(rx + 22, ry + 45, 25, is_sel ? 1 : 0, rx + 365, it->label, tr_c, tg_c, tb_c);
-			char vb[96];
-			if (it->loaded && it->nopt > 0)
-				snprintf(vb, sizeof vb, "< %s >", tr(it->opt[it->cur]));
-			else
-				snprintf(vb, sizeof vb, "...");
-			float vw = measure_text(24, 1, vb);
-			int vx = rx + rw - 20 - (int)vw;
-			if (vx < rx + 370) vx = rx + 370;
-			RgColor vc = is_sel ? (RgColor){ 255, 246, 196 } : g_th->accent;
-			draw_text_clip(vx, ry + 45, 24, 1, rx + rw - 14, vb, vc.r, vc.g, vc.b);
-		} else {
-			int is_danger = (it->type == T_CONFIRM);
-			uint8_t dr = is_danger && !is_sel ? g_th->danger.r : tr_c;
-			uint8_t dg = is_danger && !is_sel ? g_th->danger.g : tg_c;
-			uint8_t db = is_danger && !is_sel ? g_th->danger.b : tb_c;
-			draw_text_clip(rx + 22, ry + 45, 25, is_sel ? 1 : 0, rx + rw - 44, it->label, dr, dg, db);
-			draw_text_clip(rx + rw - 34, ry + 46, 26, 1, rx + rw - 12, ">",
-				       is_sel ? 255 : g_th->text_dim.r,
-				       is_sel ? 255 : g_th->text_dim.g,
-				       is_sel ? 255 : g_th->text_dim.b);
-		}
+	/* Active category (or flat menu) scrollable rows */
+	for (int i = 0; i < ml.vis_rows && mscroll + i < ml.ncat_items; i++) {
+		int idx = ml.cat_idx[mscroll + i];
+		int ry = ml.list_y + i * ml.row_h + 4;
+		draw_item_row(idx, rx, ry, rw, ml.row_h - 10, idx == sel);
 	}
 
 	/* Scrollbar indicator */
-	if (nitems > VISIBLE_ROWS) {
+	if (ml.ncat_items > ml.vis_rows) {
 		int sx = DRAWER_X + DRAWER_W - 11;
-		int sh = (LIST_H * VISIBLE_ROWS) / nitems;
+		int sh = (ml.list_h * ml.vis_rows) / ml.ncat_items;
 		if (sh < 36) sh = 36;
-		int sy = LIST_Y + (LIST_H - sh) * mscroll / (nitems - VISIBLE_ROWS);
+		int sy = ml.list_y + (ml.list_h - sh) * mscroll / (ml.ncat_items - ml.vis_rows);
 		fill_rrect(sx, sy, 6, sh, 3, 190, g_th->accent.r, g_th->accent.g, g_th->accent.b);
 	}
 
@@ -972,12 +1099,20 @@ static void draw_menu(void)
 	fill_rect(DRAWER_X + 20, g_sh - FOOTER_H, DRAWER_W - 40, 1, 80,
 		  g_th->border.r, g_th->border.g, g_th->border.b);
 	if (now_ms() < msg_until && msg_bar[0]) {
-		draw_text_clip(DRAWER_X + 24, g_sh - 20, 21, 1, DRAWER_X + DRAWER_W - 22, msg_bar, 255, 196, 102);
+		draw_text_clip(DRAWER_X + 24, g_sh - 19, 20, 1, DRAWER_X + DRAWER_W - 22, msg_bar, 255, 196, 102);
 	} else {
-		const char *hint = (nitems > 0 && (items[sel].type == T_SLIDER || items[sel].type == T_CHOICE))
-			? tr("Izq/Der: cambiar    B: salir")
-			: tr("A: aceptar    B: salir");
-		draw_text_clip(DRAWER_X + 24, g_sh - 20, 21, 0, DRAWER_X + DRAWER_W - 22, hint,
+		int is_adj = (nitems > 0 && (items[sel].type == T_SLIDER || items[sel].type == T_CHOICE));
+		const char *hint;
+		if (ncats > 0) {
+			hint = is_adj
+				? tr("L/R: categoria   Izq/Der: cambiar   B: salir")
+				: tr("L/R: categoria   A: aceptar   B: salir");
+		} else {
+			hint = is_adj
+				? tr("Izq/Der: cambiar    B: salir")
+				: tr("A: aceptar    B: salir");
+		}
+		draw_text_clip(DRAWER_X + 24, g_sh - 19, 20, 0, DRAWER_X + DRAWER_W - 22, hint,
 			       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
 	}
 }
@@ -1144,17 +1279,36 @@ static void activate_menu_item(int idx)
 	}
 }
 
+static void switch_cat(int new_cat)
+{
+	if (ncats <= 0) return;
+	cur_cat = (new_cat % ncats + ncats) % ncats;
+	mscroll = 0;
+	for (int i = 0; i < nitems; i++) {
+		if (items[i].cat == cur_cat) { sel = i; return; }
+	}
+}
+
 static void handle(int act)
 {
 	g_dirty = 1;
 	if (mode == M_MENU) {
 		if (!nitems) { if (act == A_B) g_quit = 1; return; }
+		int nav[MAX_ITEMS];
+		int nnav = build_nav_list(nav);
+		int pos = 0;
+		for (int i = 0; i < nnav; i++) if (nav[i] == sel) { pos = i; break; }
+		if (nnav > 0) sel = nav[pos];
 		Item *it = &items[sel];
-		if (act == A_UP) sel = (sel + nitems - 1) % nitems;
-		else if (act == A_DOWN) sel = (sel + 1) % nitems;
-		else if (act == A_L) sel = sel > 5 ? sel - 5 : 0;
-		else if (act == A_R) sel = sel + 5 < nitems ? sel + 5 : nitems - 1;
-		else if (act == A_B) g_quit = 1;
+		if (act == A_UP && nnav > 0) sel = nav[(pos + nnav - 1) % nnav];
+		else if (act == A_DOWN && nnav > 0) sel = nav[(pos + 1) % nnav];
+		else if (act == A_L) {
+			if (ncats > 0) switch_cat(cur_cat - 1);
+			else if (nnav > 0) sel = nav[pos > 5 ? pos - 5 : 0];
+		} else if (act == A_R) {
+			if (ncats > 0) switch_cat(cur_cat + 1);
+			else if (nnav > 0) sel = nav[pos + 5 < nnav ? pos + 5 : nnav - 1];
+		} else if (act == A_B) g_quit = 1;
 		else if ((act == A_LEFT || act == A_RIGHT) && it->type == T_SLIDER) {
 			int d = (act == A_RIGHT ? it->step : -it->step);
 			int nv = it->val + d;
@@ -1316,6 +1470,21 @@ static void touch_set_slider(int idx, int tx)
 	}
 }
 
+static int hit_menu_item(const MenuLayout *ml, int x, int y)
+{
+	if (x < DRAWER_X + 18 || x > DRAWER_X + DRAWER_W - 20) return -1;
+	if (ml->npin > 0 && y >= ml->pin_y && y < ml->pin_y + ml->npin * ml->pin_rh) {
+		int row = (y - ml->pin_y) / ml->pin_rh;
+		if (row >= 0 && row < ml->npin) return ml->pin_idx[row];
+	}
+	if (y >= ml->list_y && y < ml->list_y + ml->list_h) {
+		int row = (y - ml->list_y) / ml->row_h;
+		int pos = mscroll + row;
+		if (pos >= 0 && pos < ml->ncat_items) return ml->cat_idx[pos];
+	}
+	return -1;
+}
+
 static void on_touch_down(void *data, struct wl_touch *t, uint32_t ser, uint32_t time,
 			  struct wl_surface *s, int32_t id, wl_fixed_t x, wl_fixed_t y)
 {
@@ -1327,10 +1496,11 @@ static void on_touch_down(void *data, struct wl_touch *t, uint32_t ser, uint32_t
 	g_dragged = 0;
 	g_drag_slider = -1;
 
-	if (mode == M_MENU && g_tx >= DRAWER_X + 18 && g_ty >= LIST_Y && g_ty < LIST_Y + LIST_H) {
-		int row = (g_ty - LIST_Y) / ROW_H;
-		int idx = mscroll + row;
-		if (idx >= 0 && idx < nitems) {
+	if (mode == M_MENU) {
+		MenuLayout ml;
+		compute_menu_layout(&ml);
+		int idx = hit_menu_item(&ml, g_tx, g_ty);
+		if (idx >= 0) {
 			sel = idx;
 			if (items[idx].type == T_SLIDER && g_tx >= DRAWER_X + 230) {
 				g_drag_slider = idx;
@@ -1352,21 +1522,23 @@ static void on_touch_motion(void *data, struct wl_touch *t, uint32_t time, int32
 		g_dragged = 1;
 	} else if (abs(ny - g_ty) >= 40) {
 		int dir = (ny < g_ty) ? 1 : -1;
-		if (mode == M_MENU && nitems > VISIBLE_ROWS) {
-			mscroll += dir;
-			if (mscroll < 0) mscroll = 0;
-			if (mscroll > nitems - VISIBLE_ROWS) mscroll = nitems - VISIBLE_ROWS;
-			if (sel < mscroll) sel = mscroll;
-			if (sel >= mscroll + VISIBLE_ROWS) sel = mscroll + VISIBLE_ROWS - 1;
-			g_dirty = 1;
+		if (mode == M_MENU) {
+			MenuLayout ml;
+			compute_menu_layout(&ml);
+			if (ml.ncat_items > ml.vis_rows) {
+				mscroll += dir;
+				if (mscroll < 0) mscroll = 0;
+				if (mscroll > ml.ncat_items - ml.vis_rows) mscroll = ml.ncat_items - ml.vis_rows;
+				g_dirty = 1;
+			}
 		} else if (mode == M_VIEW) {
 			vscroll += dir * 2;
 			if (vscroll < 0) vscroll = 0;
 			g_dirty = 1;
-		} else if (mode == M_PICK && npicks > 10) {
+		} else if (mode == M_PICK && npicks > 9) {
 			pscroll += dir;
 			if (pscroll < 0) pscroll = 0;
-			if (pscroll > npicks - 10) pscroll = npicks - 10;
+			if (pscroll > npicks - 9) pscroll = npicks - 9;
 			g_dirty = 1;
 		}
 		g_ty = ny;
@@ -1388,15 +1560,24 @@ static void on_touch_up(void *data, struct wl_touch *t, uint32_t ser, uint32_t t
 	if (mode == M_MENU) {
 		if (x < DRAWER_X) { g_quit = 1; return; }
 		if (y < HEADER_H && x >= DRAWER_X + DRAWER_W - 115) { g_quit = 1; return; }
-		if (y >= LIST_Y && y < LIST_Y + LIST_H) {
-			int idx = mscroll + (y - LIST_Y) / ROW_H;
-			if (idx >= 0 && idx < nitems) {
-				sel = idx;
-				if (items[idx].type == T_CHOICE) {
-					handle(x < DRAWER_X + DRAWER_W - 170 ? A_LEFT : A_RIGHT);
-				} else if (items[idx].type != T_SLIDER) {
-					activate_menu_item(idx);
-				}
+		MenuLayout ml;
+		compute_menu_layout(&ml);
+		if (ncats > 0 && y >= ml.tab_y && y < ml.tab_y + ml.tab_h &&
+		    x >= DRAWER_X + 18 && x <= DRAWER_X + DRAWER_W - 20) {
+			int rx = DRAWER_X + 18, rw = DRAWER_W - 38, badge_w = 36;
+			if (x < rx + badge_w + 4) { switch_cat(cur_cat - 1); g_dirty = 1; return; }
+			if (x > rx + rw - badge_w - 4) { switch_cat(cur_cat + 1); g_dirty = 1; return; }
+			int tx0 = rx + badge_w + 4, tw_total = rw - (badge_w + 4) * 2;
+			int c = ((x - tx0) * ncats) / tw_total;
+			if (c >= 0 && c < ncats) { switch_cat(c); g_dirty = 1; return; }
+		}
+		int idx = hit_menu_item(&ml, x, y);
+		if (idx >= 0) {
+			sel = idx;
+			if (items[idx].type == T_CHOICE) {
+				handle(x < DRAWER_X + DRAWER_W - 170 ? A_LEFT : A_RIGHT);
+			} else if (items[idx].type != T_SLIDER) {
+				activate_menu_item(idx);
 			}
 		}
 	} else if (mode == M_CONFIRM) {
@@ -1779,6 +1960,12 @@ int main(int argc, char **argv)
 	if (argc < 2) {
 		fprintf(stderr, "usage: rgslide-panel <file.menu> | --view <title> <cmd> [sec]\n");
 		return 1;
+	}
+	int lock_fd = open(PANEL_LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+	if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) < 0) {
+		/* Another rgslide-panel instance is already open; avoid stacking */
+		close(lock_fd);
+		return 0;
 	}
 	if (!strcmp(argv[1], "--view") && argc >= 4) {
 		viewonly = 1;

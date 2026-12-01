@@ -34,7 +34,25 @@ typedef struct {
 
 static const RgTheme RG_THEMES[] = {
 	{
-		/* SteamOS cobalt blue (default) */
+		/* Minimalist monochrome (default) */
+		.name        = "mono",
+		.drawer_bg   = { 15, 16, 19 },
+		.header_bg   = { 22, 24, 28 },
+		.card_bg     = { 25, 27, 32 },
+		.footer_bg   = { 12, 13, 16 },
+		.border      = { 190, 196, 206 },
+		.sel_bg      = { 76, 82, 92 },
+		.accent      = { 244, 247, 252 },
+		.accent_soft = { 186, 192, 202 },
+		.track_bg    = { 14, 15, 18 },
+		.text_hi     = { 246, 248, 252 },
+		.text_dim    = { 170, 176, 186 },
+		.danger      = { 255, 126, 126 },
+		.modal_bg    = { 17, 18, 22 },
+		.pill_bg     = { 48, 52, 60 },
+	},
+	{
+		/* SteamOS cobalt blue */
 		.name        = "blue",
 		.drawer_bg   = { 14, 19, 31 },
 		.header_bg   = { 20, 28, 46 },
@@ -158,24 +176,6 @@ static const RgTheme RG_THEMES[] = {
 		.danger      = { 255, 132, 132 },
 		.modal_bg    = { 11, 24, 30 },
 		.pill_bg     = { 28, 64, 78 },
-	},
-	{
-		/* Minimalist monochrome */
-		.name        = "mono",
-		.drawer_bg   = { 18, 19, 21 },
-		.header_bg   = { 28, 30, 34 },
-		.card_bg     = { 30, 32, 36 },
-		.footer_bg   = { 14, 15, 17 },
-		.border      = { 196, 202, 210 },
-		.sel_bg      = { 86, 92, 102 },
-		.accent      = { 244, 246, 250 },
-		.accent_soft = { 184, 190, 200 },
-		.track_bg    = { 16, 17, 19 },
-		.text_hi     = { 246, 248, 250 },
-		.text_dim    = { 174, 180, 188 },
-		.danger      = { 255, 126, 126 },
-		.modal_bg    = { 20, 21, 24 },
-		.pill_bg     = { 54, 58, 64 },
 	},
 };
 
