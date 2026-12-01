@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 17:53:41 +0100
+Subject: [PATCH] power: supply: sc27xx-fgu: fall back to nominal resistance on
+ temp read error and fix temp unit
+
+sc27xx_fgu_get_vbat_ocv() passes the result of sc27xx_fgu_get_temp()
+(tenths of a degree C) straight into power_supply_temp2resist_simple(),
+whose resistance-temp-table is in whole degrees C. At normal
+temperatures the lookup therefore clamps to the hottest table entry.
+A failed temperature read also aborts VOLTAGE_OCV and the whole
+power_supply_uevent().
+
+- Convert the temperature with DIV_ROUND_CLOSEST(temp, 10) before the
+  table lookup.
+- If sc27xx_fgu_get_temp() fails inside sc27xx_fgu_get_vbat_ocv(),
+  warn rate-limited and keep the nominal data->internal_resist instead
+  of failing OCV and the uevent.
+- Rate-limit the "get battery ocv error." message in
+  sc27xx_fgu_capacity_calibration().
+- POWER_SUPPLY_PROP_TEMP itself still returns the ADC error, so
+  temperature consumers stay fail-closed.
+
+Link: https://github.com/robbyczgw-cla/pocket-ui-t820-linux/commit/5a3e5a17446944fff8b083f27921ed6245a39dcb
+Signed-off-by: Robby Czesany <239660374+robbyczgw-cla@users.noreply.github.com>
+---
+ drivers/power/supply/sc27xx_fuel_gauge.c | 22 +++++++++++++++-------
+ 1 file changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/power/supply/sc27xx_fuel_gauge.c b/drivers/power/supply/sc27xx_fuel_gauge.c
+index 06b78cd..342a48d 100644
+--- a/drivers/power/supply/sc27xx_fuel_gauge.c
++++ b/drivers/power/supply/sc27xx_fuel_gauge.c
+@@ -633,12 +633,20 @@ static int sc27xx_fgu_get_vbat_ocv(struct sc27xx_fgu_data *data, int *val)
+ 	resistance = data->internal_resist;
+ 	if (data->resist_table_len > 0) {
+ 		ret = sc27xx_fgu_get_temp(data, &temp);
+-		if (ret)
+-			return ret;
+-
+-		resistance = power_supply_temp2resist_simple(data->resist_table,
+-						data->resist_table_len, temp);
+-		resistance = data->internal_resist * resistance / 100;
++		if (!ret) {
++			/*
++			 * sc27xx_fgu_get_temp() returns tenths of degC, while the DT
++			 * resistance-temp-table entries are in whole degC.
++			 */
++			resistance = power_supply_temp2resist_simple(data->resist_table,
++							data->resist_table_len,
++							DIV_ROUND_CLOSEST(temp, 10));
++			resistance = data->internal_resist * resistance / 100;
++		} else {
++			dev_warn_ratelimited(data->dev,
++					     "temp read failed (%d), using nominal resistance for OCV\n",
++					     ret);
++		}
+ 	}
+ 
+ 	/* Return the battery OCV in micro volts. */
+@@ -1006,7 +1014,7 @@ static void sc27xx_fgu_capacity_calibration(struct sc27xx_fgu_data *data,
+ 
+ 	ret = sc27xx_fgu_get_vbat_ocv(data, &ocv);
+ 	if (ret) {
+-		dev_err(data->dev, "get battery ocv error.\n");
++		dev_err_ratelimited(data->dev, "get battery ocv error.\n");
+ 		return;
+ 	}
+ 
+-- 
+2.43.0
+

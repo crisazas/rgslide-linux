@@ -28,5 +28,6 @@ The following repositories were used as hardware or bootloader references during
 | `third_party/rg-rotate-linux` | `https://github.com/beebono/rg-rotate-linux.git` | `94d2d273c20aeabec2b4c6b160e33e0c2d26dd41` | Origin of `tools/spd_dump` and Unisoc bring-up notes |
 | `third_party/base618` | `https://github.com/thwonp/base618.git` | `a000e85cec148a09ff30fdb7c0e4fff458f1b7f1` | Unisoc T618 Linux reference |
 | `third_party/UnisocBypass` | `https://github.com/TheGammaSqueeze/UnisocBypass.git` | `1d046241ec2c0e96cf3c55c7e18e88e74acbe2da` | UMS9620 bootloader/BROM reference |
+| — *(cherry-picked patches)* | `https://github.com/robbyczgw-cla/pocket-ui-t820-linux.git` | `a309d5ab8185` / `5a3e5a174469` | Anbernic RG556 (`ums9620` / `ump9620`) mainline port by `@robbyczgw-cla`; origin of `mainline/patches/common/0019`–`0020` (PR #1) |
 | `third_party/ES-DE` | `https://gitlab.com/es-de/emulationstation-de.git` | `50e4b600ae533d772bae3ff880d11a09b05dbe84` (`v3.5.0`) | ES-DE frontend source |
 | `third_party/RetroArch` | `https://github.com/libretro/RetroArch.git` | `ad4e45ca091cdbe5b6d0e3b3b3e6a61fbd6172db` (`v1.22.2`) | RetroArch source |
