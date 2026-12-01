@@ -1,0 +1,233 @@
+From: RG Slide Maintainer <console@rgslide>
+Subject: [PATCH] ASoC: sprd: re-acquire DMA channels in prepare() and refcount pm_dma
+
+Track per-stream active channel count (active_chan) so sprd_pcm_prepare()
+re-enables agdsp_access, re-requests and configures DMA channels, and rebuilds
+descriptors whenever channels or descriptors were released by
+sprd_pcm_pm_notifier() during system suspend; return -EPIPE on start trigger
+and 0 on stop trigger when released so PipeWire recovers without hanging.
+Also refcount the shared pm_dma notifier across sprd-pcm-audio and
+sprd-pcm-iis probes so module unload never leaves a dangling pm_notifier.
+
+--- a/sprd/platform/dmaengine_pcm/sprd-dmaengine-pcm.c
++++ b/sprd/platform/dmaengine_pcm/sprd-dmaengine-pcm.c
+@@ -117,6 +117,7 @@
+ 	int int_pos_update[2];
+ 	int burst_len;
+ 	int hw_chan;
++	int active_chan;
+ 	int dma_pos_pre[2];
+ 	int dma_pos_wrapped[2];
+ 	int interleaved;
+@@ -1212,6 +1213,7 @@
+ 	 */
+ 	if (rtd->params == NULL) {
+ 		rtd->params = dma_data;
++		rtd->active_chan = ch_cnt;
+ 		ret = sprd_pcm_request_dma_channel(substream, ch_cnt);
+ 		if (ret)
+ 			goto hw_param_err;
+@@ -1394,12 +1396,16 @@
+ 	struct sprd_dma_cfg *cfg;
+ 	int i;
+ 
+-	for (i = 0; i < rtd->hw_chan && i < 2; i++) {
+-		if (!rtd->dma_chn[i])
++	int ch_cnt = clamp_t(int, rtd->active_chan > 0 ? rtd->active_chan : rtd->hw_chan, 1, SPRD_PCM_CHANNEL_MAX);
++
++	for (i = 0; i < ch_cnt; i++) {
++		if (!rtd->dma_chn[i] || !rtd->dma_cfg_array)
+ 			continue;
+ 		cfg = (struct sprd_dma_cfg *)((u8 *)rtd->dma_cfg_array +
+ 			i * (sizeof(struct sprd_dma_cfg) +
+ 			     sizeof(struct scatterlist) * runtime->hw.periods_max));
++		if (!cfg->sg || !cfg->sg_num)
++			continue;
+ 		des = rtd->dma_chn[i]->device->device_prep_slave_sg(rtd->dma_chn[i],
+ 				cfg->sg, cfg->sg_num, cfg->config.direction,
+ 				cfg->dma_config_flag, &cfg->ll_cfg);
+@@ -1424,23 +1430,87 @@
+ static int sprd_pcm_prepare(struct snd_pcm_substream *substream)
+ {
+ 	struct sprd_runtime_data *rtd = substream->runtime->private_data;
++	struct audio_pm_dma *pm_dma = get_pm_dma();
++	struct sprd_dma_cfg *cfg;
+ 	struct dma_chan *chn[2] = { NULL, NULL };
++	int ch_cnt = clamp_t(int, rtd->active_chan > 0 ? rtd->active_chan : rtd->hw_chan, 1, SPRD_PCM_CHANNEL_MAX);
+ 	bool ran = false;
++	bool missing_chn = false;
++	bool missing_des = false;
+ 	int i, ret;
+ 
+ 	if (!rtd->params)
+ 		return 0;
+ 	normal_dma_protect_mutex_lock(substream);
+ 	normal_dma_protect_spin_lock(substream);
+-	for (i = 0; i < rtd->hw_chan && i < 2; i++) {
++	for (i = 0; i < ch_cnt; i++) {
+ 		ran |= rtd->submitted[i];
+ 		chn[i] = rtd->dma_chn[i];
++		if (!chn[i])
++			missing_chn = true;
++		if (!rtd->dma_tx_des[i])
++			missing_des = true;
+ 	}
+ 	normal_dma_protect_spin_unlock(substream);
+-	if (!ran) {
++	if (!ran && !missing_chn && !missing_des) {
+ 		normal_dma_protect_mutex_unlock(substream);
+ 		return 0;
+ 	}
++
++	if (missing_chn) {
++		sprd_pcm_tick_stop_sync(rtd);
++		for (i = 0; i < ch_cnt; i++) {
++			if (rtd->dma_chn[i]) {
++				struct dma_chan *tmp = rtd->dma_chn[i];
++				normal_dma_protect_spin_lock(substream);
++				rtd->dma_chn[i] = NULL;
++				rtd->dma_tx_des[i] = NULL;
++				rtd->submitted[i] = false;
++				rtd->cookie[i] = 0;
++				normal_dma_protect_spin_unlock(substream);
++				dma_release_channel(tmp);
++			}
++		}
++		normal_dma_protect_mutex_unlock(substream);
++
++		mutex_lock(&pm_dma->pm_mtx_cnt);
++		if (!rtd->is_access_enabled) {
++			ret = agdsp_access_enable();
++			if (ret) {
++				pr_err("%s: agdsp_access_enable failed: %d\n", __func__, ret);
++				mutex_unlock(&pm_dma->pm_mtx_cnt);
++				return ret;
++			}
++			rtd->is_access_enabled = true;
++		}
++		mutex_unlock(&pm_dma->pm_mtx_cnt);
++
++		ret = sprd_pcm_request_dma_channel(substream, ch_cnt);
++		if (ret)
++			return ret;
++
++		normal_dma_protect_mutex_lock(substream);
++		for (i = 0; i < ch_cnt; i++) {
++			if (!rtd->dma_chn[i] || !rtd->dma_cfg_array)
++				continue;
++			if (rtd->dma_pdata)
++				rtd->dma_pdata[i].dma_chn = rtd->dma_chn[i];
++			cfg = (struct sprd_dma_cfg *)((u8 *)rtd->dma_cfg_array +
++				i * (sizeof(struct sprd_dma_cfg) +
++				     sizeof(struct scatterlist) * substream->runtime->hw.periods_max));
++			if (!cfg->sg || !cfg->sg_num)
++				continue;
++			ret = dmaengine_slave_config(rtd->dma_chn[i], &cfg->config);
++			if (ret < 0) {
++				pr_err("%s: DMA chan ID %d config failed (%d)\n",
++				       __func__, rtd->dma_chn[i]->chan_id, ret);
++				normal_dma_protect_mutex_unlock(substream);
++				return ret;
++			}
++		}
++		chn[0] = chn[1] = NULL;
++	}
++
+ 	/* the channels' registers are in the AGCP domain: this stream's open holds it */
+ 	sprd_pcm_tick_stop_sync(rtd);
+ 	for (i = 0; i < 2; i++)
+@@ -1453,7 +1523,9 @@
+ 		rtd->submitted[i] = false;
+ 		rtd->dma_pos_pre[i] = 0;
+ 		rtd->dma_pos_wrapped[i] = 0;
+-	}
++		rtd->int_pos_update[i] = 0;
++	}
++	rtd->cb_called = 0;
+ 	rtd->last_pointer = 0;
+ 	normal_dma_protect_spin_unlock(substream);
+ 	ret = sprd_pcm_prep_desc(substream);
+@@ -1492,8 +1564,8 @@
+ 		if (rtd->dma_tx_des[0] == NULL) {
+ 			normal_dma_protect_spin_unlock(substream);
+ 			pr_info("%s dma_tx_des[0] is null ret=%#x, %d\n",
+-				__func__, -ENODATA, -ENODATA);
+-			return -ENODATA;
++				__func__, -EPIPE, -EPIPE);
++			return -EPIPE;
+ 		}
+ 		for (i = 0; i < rtd->hw_chan; i++) {
+ 			if (!rtd->dma_tx_des[i])
+@@ -1522,9 +1594,7 @@
+ 		pr_info("pcm Stop\n");
+ 		if (rtd->dma_chn[0] == NULL) {
+ 			normal_dma_protect_spin_unlock(substream);
+-			pr_info("%s dma_chn[0] is null ret=%#x, %d\n",
+-				__func__, -ENODATA, -ENODATA);
+-			return -ENODATA;
++			return 0;
+ 		}
+ 		for (i = 0; i < rtd->hw_chan; i++) {
+ 			if (rtd->dma_chn[i])
+@@ -1980,27 +2050,54 @@
+ 	return 0;
+ }
+ 
++static DEFINE_MUTEX(pm_dma_init_lock);
++static int pm_dma_refs;
++
+ static int sprd_soc_platform_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *node = pdev->dev.of_node;
++	int ret;
+ 
+ 	if (node == NULL) {
+ 		pr_err("ERR: device_node is NULL!\n");
+ 		return -1;
+ 	}
+ 
+-	pm_dma = devm_kzalloc(&(pdev->dev), sizeof(*pm_dma), GFP_KERNEL);
+-	if (!pm_dma)
+-		return -ENOMEM;
+-	init_pm_dma();
+-
+-	return snd_soc_register_component(&pdev->dev, &sprd_soc_platform, NULL, 0);
++	mutex_lock(&pm_dma_init_lock);
++	if (!pm_dma) {
++		pm_dma = kzalloc(sizeof(*pm_dma), GFP_KERNEL);
++		if (!pm_dma) {
++			mutex_unlock(&pm_dma_init_lock);
++			return -ENOMEM;
++		}
++		init_pm_dma();
++	}
++	pm_dma_refs++;
++	mutex_unlock(&pm_dma_init_lock);
++
++	ret = snd_soc_register_component(&pdev->dev, &sprd_soc_platform, NULL, 0);
++	if (ret) {
++		mutex_lock(&pm_dma_init_lock);
++		if (--pm_dma_refs == 0 && pm_dma) {
++			unregister_pm_notifier(&pm_dma->pm_nb);
++			kfree(pm_dma);
++			pm_dma = NULL;
++		}
++		mutex_unlock(&pm_dma_init_lock);
++	}
++	return ret;
+ }
+ 
+ static void sprd_soc_platform_remove(struct platform_device *pdev)
+ {
+ 	snd_soc_unregister_component(&pdev->dev);
+-	unregister_pm_notifier(&pm_dma->pm_nb);
++	mutex_lock(&pm_dma_init_lock);
++	if (pm_dma_refs > 0 && --pm_dma_refs == 0 && pm_dma) {
++		unregister_pm_notifier(&pm_dma->pm_nb);
++		kfree(pm_dma);
++		pm_dma = NULL;
++	}
++	mutex_unlock(&pm_dma_init_lock);
+ }
+ 
+ #ifdef CONFIG_OF

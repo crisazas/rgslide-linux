@@ -73,6 +73,7 @@ _paused_pids = set()
 _sleep_t0 = 0.0
 _sleep_bat0 = None
 _wifi_was_active = False
+_pw_suspended = False
 _running = True
 
 
@@ -310,54 +311,80 @@ def apply_power_profile():
     return False
 
 
-def recover_post_resume_async(used_s2idle):
-    """Recover Wi-Fi, PipeWire ALSA DMA stream, and speaker volume asynchronously."""
+def _pactl_suspend_sink(state):
+    pactl = shutil.which("pactl")
+    if not pactl:
+        return False
+    try:
+        pw = pwd.getpwnam("console")
+        uid, gid = pw.pw_uid, pw.pw_gid
+    except KeyError:
+        uid, gid = 1000, 1000
+    rdir = f"/run/user/{uid}"
+    if not os.path.exists(os.path.join(rdir, "pulse", "native")):
+        return False
+    env = os.environ.copy()
+    env["XDG_RUNTIME_DIR"] = rdir
+    try:
+        r = subprocess.run(
+            [pactl, "suspend-sink", "rgslide_speaker", state],
+            env=env,
+            user=uid,
+            group=gid,
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def suspend_pipewire():
+    """Suspend rgslide_speaker before kernel sleep so PipeWire closes ALSA hw:0,1 cleanly.
+
+    Entering PSCI deep while PipeWire holds the AGDSP PCM open triggers sprd_pcm_pm_notifier
+    DMA release (-61), wedging PipeWire and hanging RetroArch on next launch.
+    """
+    global _pw_suspended
+    _pw_suspended = False
+    if _pactl_suspend_sink("1"):
+        _pw_suspended = True
+        time.sleep(0.05)
+
+
+def resume_pipewire(used_kernel_sleep):
+    """Unsuspend rgslide_speaker immediately after waking from kernel sleep."""
+    global _pw_suspended
+    was_suspended = _pw_suspended
+    _pw_suspended = False
+    if was_suspended:
+        _pactl_suspend_sink("0")
+        return
+    if not used_kernel_sleep:
+        return
+    if _pactl_suspend_sink("1"):
+        time.sleep(0.05)
+        _pactl_suspend_sink("0")
+    elif os.path.exists(VOLUME_BIN):
+        try:
+            subprocess.run(
+                [VOLUME_BIN, "apply"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def recover_post_resume_async():
+    """Recover Wi-Fi asynchronously after wake."""
     def _worker():
         resume_wifi()
         enable_wifi_powersave()
-        if not used_s2idle:
-            return
-        pactl = shutil.which("pactl")
-        has_pw = False
-        if pactl:
-            try:
-                pw = pwd.getpwnam("console")
-                uid, gid = pw.pw_uid, pw.pw_gid
-            except KeyError:
-                uid, gid = 1000, 1000
-            rdir = f"/run/user/{uid}"
-            if os.path.exists(os.path.join(rdir, "pulse", "native")):
-                has_pw = True
-                env = os.environ.copy()
-                env["XDG_RUNTIME_DIR"] = rdir
-                for state in ("1", "0"):
-                    try:
-                        subprocess.run(
-                            [pactl, "suspend-sink", "rgslide_speaker", state],
-                            env=env,
-                            user=uid,
-                            group=gid,
-                            check=False,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=3,
-                        )
-                    except (OSError, subprocess.SubprocessError):
-                        break
-                    if state == "1":
-                        time.sleep(0.05)
-        # On PipeWire, sink volume and AGDSP DG=20 persist across s2idle without PAM runuser.
-        if not has_pw and os.path.exists(VOLUME_BIN):
-            try:
-                subprocess.run(
-                    [VOLUME_BIN, "apply"],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=3,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -419,6 +446,7 @@ def enter_sleep(bl_dir, reason, for_kernel_sleep=False):
     # In real kernel suspend (deep/s2idle), CPUs power down anyway; avoid clamping
     # to 614 MHz powersave so resume runs at full speed with zero post-wake lag.
     if for_kernel_sleep:
+        suspend_pipewire()
         suspend_wifi()
     else:
         set_standby_powersave()
@@ -449,6 +477,8 @@ def exit_sleep(bl_dir, reason, sleep_mode="standby"):
                 write_text(g, prev)
         _saved_govs = {}
 
+    resume_pipewire(sleep_mode != "standby")
+
     for pid in _paused_pids:
         try:
             os.kill(pid, signal.SIGCONT)
@@ -467,7 +497,7 @@ def exit_sleep(bl_dir, reason, sleep_mode="standby"):
         pass
     notify_fan()
 
-    recover_post_resume_async(sleep_mode != "standby")
+    recover_post_resume_async()
 
 
 def wait_power_release(fd, max_s=1.6):

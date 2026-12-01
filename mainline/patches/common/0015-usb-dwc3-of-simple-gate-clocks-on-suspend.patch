@@ -1,0 +1,38 @@
+From: rgslide <rgslide@localhost>
+Subject: [PATCH] usb: dwc3: of-simple: force runtime suspend/resume across system sleep
+
+dwc3_of_simple_suspend() only asserted the optional reset without gating
+simple->clks. On Unisoc UMS9620 (ums9620-ipa-sys-pd), leaving the USB3
+clocks enabled during system suspend prevents the IPA subsystem from
+entering deep sleep and triggers "power off maybe failed" on every sleep.
+
+Delegate system sleep to pm_runtime_force_suspend() and
+pm_runtime_force_resume() so clocks are cleanly disabled during suspend
+and re-enabled on resume before deasserting reset.
+
+--- a/drivers/usb/dwc3/dwc3-of-simple.c
++++ b/drivers/usb/dwc3/dwc3-of-simple.c
+@@ -149,17 +149,22 @@ static int __maybe_unused dwc3_of_simple_suspend(struct device *dev)
+ 	if (simple->need_reset)
+ 		reset_control_assert(simple->resets);
+ 
+-	return 0;
++	return pm_runtime_force_suspend(dev);
+ }
+ 
+ static int __maybe_unused dwc3_of_simple_resume(struct device *dev)
+ {
+ 	struct dwc3_of_simple *simple = dev_get_drvdata(dev);
++	int ret;
++
++	ret = pm_runtime_force_resume(dev);
++	if (ret)
++		return ret;
+ 
+ 	if (simple->need_reset)
+ 		reset_control_deassert(simple->resets);
+ 
+ 	return 0;
+ }
+ 
+ static const struct dev_pm_ops dwc3_of_simple_dev_pm_ops = {

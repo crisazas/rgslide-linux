@@ -59,8 +59,11 @@ fi
 
 # 2. Apply ums9620 mainline base ports/patches (idempotent) + rgslide patches
 cd "$SRC_DIR"
-echo "[mainline] applying mu300-linux ums9620 port edits"
-python3 "$MU300_UPSTREAM/port/install.py" "$SRC_DIR"
+if [ ! -f "$SRC_DIR/.mu300-port-installed" ]; then
+    echo "[mainline] applying mu300-linux ums9620 port edits"
+    python3 "$MU300_UPSTREAM/port/install.py" "$SRC_DIR"
+    touch "$SRC_DIR/.mu300-port-installed"
+fi
 
 apply_patch_dir() {
     local dir="$1"

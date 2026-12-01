@@ -1,0 +1,52 @@
+From: rgslide <rgslide@localhost>
+Subject: [PATCH] hwrng: sprd: gate CE/TRNG clocks across system suspend
+
+sprd_trng_pm_ops left the suspend callback NULL, keeping CE_PUB_EB
+(AP_APB 0x0000 BIT(31)) enabled throughout system suspend. Disable the
+TRNG engine and its clocks on suspend and re-enable them on resume.
+
+--- a/drivers/char/hw_random/sprd_trng.c
++++ b/drivers/char/hw_random/sprd_trng.c
+@@ -156,17 +156,39 @@ static int sprd_trng_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
+-/* the clocks stay as the hwrng core left them; what the engine may have lost over a system sleep is set again */
++static int sprd_trng_suspend(struct device *dev)
++{
++	struct sprd_trng *trng = dev_get_drvdata(dev);
++
++	if (trng->on) {
++		sprd_trng_update(trng, REG_CE_RNG_EN, RNG_ENABLE, 0);
++		sprd_trng_update(trng, REG_CE_CLK, TRNG_CLK_EN, 0);
++		clk_disable_unprepare(trng->ce_eb);
++		clk_disable_unprepare(trng->clk);
++	}
++	return 0;
++}
++
+ static int sprd_trng_resume(struct device *dev)
+ {
+ 	struct sprd_trng *trng = dev_get_drvdata(dev);
++	int ret;
+ 
+-	if (trng->on)
++	if (trng->on) {
++		ret = clk_prepare_enable(trng->clk);
++		if (ret)
++			return ret;
++		ret = clk_prepare_enable(trng->ce_eb);
++		if (ret) {
++			clk_disable_unprepare(trng->clk);
++			return ret;
++		}
+ 		sprd_trng_start(trng);
++	}
+ 	return 0;
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(sprd_trng_pm_ops, NULL, sprd_trng_resume);
++static DEFINE_SIMPLE_DEV_PM_OPS(sprd_trng_pm_ops, sprd_trng_suspend, sprd_trng_resume);
+ 
+ static const struct of_device_id sprd_trng_of_match[] = {
+ 	{ .compatible = "sprd,sprd-trng" },
