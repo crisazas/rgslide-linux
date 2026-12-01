@@ -85,6 +85,9 @@ if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh game 2>/dev/null || true
 fi
 
+PORTS_DIR="/home/console/ROMs/ports"
+before_ports="$(ls -1 "$PORTS_DIR"/*.sh 2>/dev/null | sort || true)"
+
 SUP="/usr/local/lib/rgslide/hotkey-launch.py"
 if [ -z "${RGSLIDE_NO_HOTKEY:-}" ] && [ -r "$SUP" ] && command -v python3 >/dev/null 2>&1; then
     python3 "$SUP" -- bash "$script" "$@"
@@ -98,4 +101,12 @@ if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
 fi
 echo menu > /run/rgslide/session 2>/dev/null || true
+
+# Reload ES-DE cleanly whenever PortMaster installed or removed ports (even if exited via Start+Back)
+after_ports="$(ls -1 "$PORTS_DIR"/*.sh 2>/dev/null | sort || true)"
+if [ "$before_ports" != "$after_ports" ]; then
+    mkdir -p /run/rgslide 2>/dev/null || true
+    touch /run/rgslide/esde-rescan 2>/dev/null || true
+    setsid sh -c 'sleep 0.8; pkill -TERM -x es-de 2>/dev/null || true' </dev/null >/dev/null 2>&1 &
+fi
 exit "$rc"

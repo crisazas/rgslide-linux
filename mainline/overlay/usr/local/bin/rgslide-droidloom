@@ -471,6 +471,11 @@ EOF
             name="$(sed -n 's/^Name=//p' "$df" | head -n1)"
             pkg="$(sed -n 's/^X-Droidloom-Package=//p' "$df" | head -n1)"
             comp="$(sed -n 's/^X-Droidloom-Component=//p' "$df" | head -n1)"
+            if [ -z "$pkg" ]; then
+                exec_line="$(sed -n 's/^Exec=//p' "$df" | head -n1)"
+                pkg="$(printf '%s\n' "$exec_line" | sed -n 's/.*launch[[:space:]]\+\([^[:space:]]\+\).*/\1/p')"
+                comp="$(printf '%s\n' "$exec_line" | sed -n 's/.*--component[[:space:]]\+\([^[:space:]]\+\).*/\1/p')"
+            fi
             [ -n "$pkg" ] || continue
             case "$pkg" in
                 com.android.settings|com.android.documentsui|com.android.inputmethod.latin) continue ;;
@@ -586,8 +591,11 @@ cmd_launch() {
 
     sleep 0.5
     stop_splash
+    local before_list after_list
+    before_list="$(ls -1 "${ANDROID_DIR}"/*.sh 2>/dev/null | sort || true)"
     sync_shortcuts_from_desktop_and_ctl >/dev/null 2>&1 || true
 
+    local tick=0
     while true; do
         if take_flag "$EXIT_FILE" || take_flag "$KILL_FILE"; then
             log "exit requested; returning cleanly to ES-DE"
@@ -605,14 +613,33 @@ cmd_launch() {
         if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && ! kill -0 "$LABWC_PID" 2>/dev/null; then
             break
         fi
+        tick=$((tick + 1))
+        if [ $((tick % 10)) -eq 0 ]; then
+            if [ -n "${WAYLAND_DISPLAY:-}" ] && [ ! -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
+                log "Wayland display vanished; exiting launcher"
+                break
+            fi
+            if ! systemctl --user is-active --quiet droidloom.service; then
+                log "droidloom.service stopped; returning to ES-DE"
+                break
+            fi
+        fi
         sleep 0.2
     done
+
+    # Sync any apps installed during this session (e.g. from Play Store) before stopping Android
+    sync_shortcuts_from_desktop_and_ctl >/dev/null 2>&1 || true
+    after_list="$(ls -1 "${ANDROID_DIR}"/*.sh 2>/dev/null | sort || true)"
+    if [ "$before_list" != "$after_list" ]; then
+        log "Android shortcuts changed during session; scheduling ES-DE reload"
+        trigger_esde_rescan
+    fi
 }
 
 trigger_esde_rescan() {
     mkdir -p /run/rgslide 2>/dev/null || true
     touch /run/rgslide/esde-rescan 2>/dev/null || true
-    (sleep 0.6; pkill -TERM -x es-de 2>/dev/null || true) >/dev/null 2>&1 &
+    setsid sh -c 'sleep 1.0; pkill -TERM -x es-de 2>/dev/null || true' </dev/null >/dev/null 2>&1 &
 }
 
 cmd_sync() {

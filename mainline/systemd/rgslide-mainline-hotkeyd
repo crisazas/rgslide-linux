@@ -160,7 +160,7 @@ def recover_esde(reason):
     log(f"global recovery -> returning to ES-DE ({reason})")
     for proc in (
         "retroarch", "pugwash", "rgslide-panel", "rgslide-ui.bin", "rgslide-ui",
-        "gptokeyb2", "gptokeyb", "love.aarch64", "gmloadernext.aarch64",
+        "rgslide-droidloom", "gptokeyb2", "gptokeyb", "love.aarch64", "gmloadernext.aarch64",
     ):
         subprocess.run(
             ["pkill", "-TERM", "-x", proc],

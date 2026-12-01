@@ -22,7 +22,9 @@ if [ "${DISPLAY_MODE}" != "wayland" ] || [ ! -x /usr/bin/labwc ]; then
     exec /usr/local/bin/rgslide-mainline-esde "$@"
 fi
 
-# Ensure a clean runtime dir and state dir
+# Ensure a clean runtime dir, state dir, and no orphaned ES-DE/shell processes
+pkill -TERM -f '^/bin/sh /usr/local/bin/rgslide-wayland-shell' 2>/dev/null || true
+pkill -TERM -x es-de 2>/dev/null || true
 mkdir -p "${XDG_RUNTIME_DIR}" /run/rgslide 2>/dev/null || true
 chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
 rm -f "${XDG_RUNTIME_DIR}"/wayland-* /run/rgslide/wayland.env /run/rgslide/stop-wayland-shell 2>/dev/null || true

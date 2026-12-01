@@ -57,20 +57,42 @@ if command -v squeekboard >/dev/null 2>&1 && ! pgrep -x squeekboard >/dev/null 2
     OSK_PID=$!
 fi
 
+STOP_SHELL=0
+ESDE_PID=""
 cleanup() {
+    STOP_SHELL=1
+    [ -n "${ESDE_PID}" ] && kill -TERM "${ESDE_PID}" 2>/dev/null || true
     [ -n "${OSD_PID}" ] && kill -TERM "${OSD_PID}" 2>/dev/null || true
     [ -n "${OSK_PID}" ] && kill -TERM "${OSK_PID}" 2>/dev/null || true
     rm -f /run/rgslide/wayland.env /run/rgslide/osd.sock 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+on_term() {
+    cleanup
+    exit 0
+}
+trap cleanup EXIT
+trap on_term INT TERM
+
+# Record parent labwc PID so if labwc dies or restarts we never stay orphaned
+LABWC_PID="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ' || true)"
 
 # Supervise ES-DE inside the persistent compositor so ES-DE restarts never tear down labwc
-while [ ! -e /run/rgslide/stop-wayland-shell ]; do
+while [ "$STOP_SHELL" -eq 0 ] && [ ! -e /run/rgslide/stop-wayland-shell ]; do
     [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}" ] || break
-    /usr/local/bin/rgslide-mainline-esde
+    if [ -n "${LABWC_PID}" ] && [ "${LABWC_PID}" != "1" ] && ! kill -0 "${LABWC_PID}" 2>/dev/null; then
+        break
+    fi
+    /usr/local/bin/rgslide-mainline-esde &
+    ESDE_PID=$!
+    wait "$ESDE_PID"
     rc=$?
+    ESDE_PID=""
+    [ "$STOP_SHELL" -eq 1 ] && break
     [ -e /run/rgslide/stop-wayland-shell ] && break
     [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}" ] || break
+    if [ -n "${LABWC_PID}" ] && [ "${LABWC_PID}" != "1" ] && ! kill -0 "${LABWC_PID}" 2>/dev/null; then
+        break
+    fi
     # Brief pause on rapid exit to avoid busy-looping
     [ "$rc" -ne 0 ] && sleep 1 || sleep 0.3
 done
