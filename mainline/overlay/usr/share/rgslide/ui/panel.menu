@@ -8,6 +8,7 @@ section|Juego
 choice|Frecuencia de pantalla|rgslide-ctl display get|rgslide-ctl display set %s|60,90,120,auto
 choice|Rendimiento|rgslide-ctl perf get|rgslide-ctl perf set %s|powersave,balanced,performance
 choice|Ventilador|rgslide-ctl fan get|rgslide-ctl fan mode %s|auto,off,silent,low,medium,high,turbo,max
+choice|HUD rendimiento|rgslide-ctl hud get|rgslide-ctl hud set %s|off,compact,full
 run|Captura de pantalla|rgslide-ctl screenshot
 confirm|Cerrar juego y volver a EmulationStation|rgslide-ctl kill-game
 section|Red

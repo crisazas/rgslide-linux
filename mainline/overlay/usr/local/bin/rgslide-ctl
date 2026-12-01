@@ -6,7 +6,8 @@
 #      rgslide-ctl brightness [get|set N|up|down]    rgslide-ctl volume [get|set N|up|down]
 #      rgslide-ctl fan [get|status|mode auto|off|max|N]
 #      rgslide-ctl display [get|set 60|90|120|auto] (live Wayland/DRM refresh rate)
-#      rgslide-ctl theme [get|set blue|matrix|green|red|purple|amber|cyan|mono]
+#      rgslide-ctl theme [get|set mono|blue|matrix|green|red|purple|amber|cyan]
+#      rgslide-ctl hud [get|set off|compact|full]   (optional performance HUD overlay)
 #      rgslide-ctl screenshot                       (Wayland PNG screenshot via grim)
 #      rgslide-ctl net | time [sync|adjust +-MIN|tz ZONA|get|zone] | reboot | poweroff
 #      rgslide-ctl lang [show|get|set auto|es|en|apply [DIR]]   (idioma es/en; apply = gamelist.xml traducido de ~/roms/settings; ver docs/agent-lang.md)
@@ -22,6 +23,7 @@ TAB=$(printf '\t')
 PS=/sys/class/power_supply/battery; [ -d "$PS" ] || PS=/sys/class/power_supply/sc27xx-fgu
 DISPCONF=/etc/default/rgslide-display
 THEMECONF=/etc/default/rgslide-theme
+HUDCONF=/etc/default/rgslide-hud
 
 die() { tt "$*" >&2; echo >&2; exit 1; }
 dief() { tf "$@" >&2; echo >&2; exit 1; }
@@ -425,6 +427,25 @@ cmd_theme() {
 	esac
 }
 
+# ---------- HUD de rendimiento ----------
+hud_get() {
+	v=$(sed -n 's/^HUD=//p' "$HUDCONF" 2>/dev/null | tail -n 1 | tr -d "\"' ")
+	case "$v" in off|compact|full) echo "$v";; *) echo off;; esac
+}
+cmd_hud() {
+	case "${1:-get}" in
+	get) hud_get;;
+	set)
+		case "$2" in off|compact|full) ;; *) die "hud set off|compact|full";; esac
+		if [ "$DRY" = 1 ]; then echo "[dry-run] HUD=$2 en $HUDCONF"; return 0; fi
+		printf '# RG Slide optional Wayland performance HUD\nHUD=%s\n' "$2" | sudo -n tee "$HUDCONF" >/dev/null || dief "no pude escribir %s" "$HUDCONF"
+		osd_send "hud $2"
+		sayf "HUD: %s" "$(tt "$2")"
+		;;
+	*) die "hud [get|set off|compact|full]";;
+	esac
+}
+
 # ---------- captura de pantalla ----------
 cmd_screenshot() {
 	if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ]; then
@@ -622,6 +643,7 @@ fan) cmd_fan "$@";;
 perf) cmd_perf "$@";;
 display) cmd_display "$@";;
 theme) cmd_theme "$@";;
+hud) cmd_hud "$@";;
 screenshot) cmd_screenshot "$@";;
 net) cmd_net;;
 lang) cmd_lang "$@";;

@@ -33,6 +33,11 @@ if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
 fi
 
+# Sync persisted speaker volume/mute into PipeWire once the user session is up
+if [ -x /usr/local/sbin/rgslide-mainline-volume ]; then
+    /usr/local/sbin/rgslide-mainline-volume apply >/dev/null 2>&1 || true
+fi
+
 # Start lightweight wlr-layer-shell OSD daemon (volume/brightness pills)
 OSD_PID=""
 if [ -x /usr/local/bin/rgslide-osd ] && ! pgrep -x rgslide-osd >/dev/null 2>&1; then

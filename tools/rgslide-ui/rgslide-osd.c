@@ -50,11 +50,18 @@
 
 #define OSD_SOCK "/run/rgslide/osd.sock"
 #define PANEL_OPEN_MARKER "/run/rgslide/panel.open"
+#define HUD_CONF_PATH "/etc/default/rgslide-hud"
 #define OSD_W 480
 #define OSD_H 74
+#define HUD_COMPACT_W 340
+#define HUD_FULL_W 556
+#define HUD_H 42
+#define HUD_TICK_MS 1000
 #define OSD_HIDE_MS 1700
 #define OSD_ALERT_MS 3200
 #define BAT_POLL_MS 30000
+
+enum { HUD_OFF = 0, HUD_COMPACT = 1, HUD_FULL = 2 };
 
 /* ---- Minimal inline zwlr_layer_shell_v1 / zwlr_layer_surface_v1 client bindings ---- */
 struct zwlr_layer_shell_v1;
@@ -190,6 +197,25 @@ static size_t g_buf_size;
 static int g_configured;
 static int g_visible;
 static int g_left_dock;
+static int g_osd_top_margin;
+
+/* Optional top-left performance HUD surface (destroyed when HUD_OFF) */
+static struct wl_surface *g_hud_surf;
+static struct zwlr_layer_surface_v1 *g_hud_lsurf;
+static struct wl_buffer *g_hud_buf;
+static uint32_t *g_hud_pixels;
+static size_t g_hud_buf_size;
+static int g_hud_w;
+static int g_hud_configured;
+static int g_hud_mode = HUD_OFF;
+
+/* Active drawing canvas target (shared between OSD pill and HUD bar) */
+static uint32_t *g_canvas;
+static int g_cw = OSD_W, g_ch = OSD_H;
+
+/* CPU delta state for /proc/stat */
+static unsigned long long g_prev_total = 0, g_prev_idle = 0;
+static int g_cpu_pct = 0;
 
 static unsigned char *g_font_data;
 static stbtt_fontinfo g_font;
@@ -270,15 +296,15 @@ static int utf8_next(const char **p)
 
 static inline void blend_px(int x, int y, uint8_t a, uint8_t r, uint8_t g, uint8_t b)
 {
-	if (x < 0 || y < 0 || x >= OSD_W || y >= OSD_H || !a) return;
-	uint32_t dst = g_pixels[y * OSD_W + x];
+	if (!g_canvas || x < 0 || y < 0 || x >= g_cw || y >= g_ch || !a) return;
+	uint32_t dst = g_canvas[y * g_cw + x];
 	uint8_t da = (dst >> 24) & 0xff, dr = (dst >> 16) & 0xff, dg = (dst >> 8) & 0xff, db = dst & 0xff;
 	uint8_t inv = 255 - a;
 	uint8_t oa = (uint8_t)(a + (da * inv + 127) / 255);
 	uint8_t or_ = (uint8_t)((r * a + dr * inv + 127) / 255);
 	uint8_t og = (uint8_t)((g * a + dg * inv + 127) / 255);
 	uint8_t ob = (uint8_t)((b * a + db * inv + 127) / 255);
-	g_pixels[y * OSD_W + x] = ((uint32_t)oa << 24) | ((uint32_t)or_ << 16) | ((uint32_t)og << 8) | ob;
+	g_canvas[y * g_cw + x] = ((uint32_t)oa << 24) | ((uint32_t)or_ << 16) | ((uint32_t)og << 8) | ob;
 }
 
 static void fill_rrect(int rx, int ry, int rw, int rh, int rad, uint8_t a, uint8_t r, uint8_t g, uint8_t b)
@@ -358,6 +384,9 @@ static void badge_style(const char *kind, const char **tag, uint8_t *r, uint8_t 
 static void draw_osd(void)
 {
 	if (!g_pixels) return;
+	g_canvas = g_pixels;
+	g_cw = OSD_W;
+	g_ch = OSD_H;
 	memset(g_pixels, 0, g_buf_size);
 
 	uint8_t br = g_th->border.r, bg = g_th->border.g, bb = g_th->border.b;
@@ -496,7 +525,8 @@ static void show_osd(void)
 	/* Dock cleanly on the free left half whenever rgslide-panel is open so
 	 * notifications NEVER overlap the right-side Quick Access drawer. */
 	int want_left = (access(PANEL_OPEN_MARKER, F_OK) == 0);
-	if (g_visible && want_left != g_left_dock)
+	int want_top = (want_left && g_hud_mode != HUD_OFF) ? 68 : 24;
+	if (g_visible && (want_left != g_left_dock || want_top != g_osd_top_margin))
 		hide_osd();
 
 	if (!g_visible) {
@@ -515,10 +545,10 @@ static void show_osd(void)
 		if (want_left) {
 			zwlr_layer_surface_v1_set_anchor(
 				g_lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-			zwlr_layer_surface_v1_set_margin(g_lsurf, 24, 0, 0, 60);
+			zwlr_layer_surface_v1_set_margin(g_lsurf, want_top, 0, 0, 60);
 		} else {
 			zwlr_layer_surface_v1_set_anchor(g_lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
-			zwlr_layer_surface_v1_set_margin(g_lsurf, 24, 0, 0, 0);
+			zwlr_layer_surface_v1_set_margin(g_lsurf, want_top, 0, 0, 0);
 		}
 		zwlr_layer_surface_v1_set_exclusive_zone(g_lsurf, 0);
 		zwlr_layer_surface_v1_set_keyboard_interactivity(g_lsurf, 0);
@@ -526,6 +556,7 @@ static void show_osd(void)
 		wl_surface_commit(g_surf);
 		g_visible = 1;
 		g_left_dock = want_left;
+		g_osd_top_margin = want_top;
 		g_configured = 0;
 		wl_display_flush(g_dpy);
 	} else if (g_configured && g_surf && g_buf) {
@@ -633,6 +664,283 @@ static int send_msg(const char *msg)
 	return 0;
 }
 
+static int parse_hud_mode(const char *s)
+{
+	if (!s) return HUD_OFF;
+	if (!strcmp(s, "compact")) return HUD_COMPACT;
+	if (!strcmp(s, "full")) return HUD_FULL;
+	return HUD_OFF;
+}
+
+static int load_hud_mode(void)
+{
+	char line[128], val[32] = "";
+	FILE *f = fopen(HUD_CONF_PATH, "r");
+	if (f) {
+		while (fgets(line, sizeof line, f)) {
+			if (!strncmp(line, "HUD=", 4)) {
+				snprintf(val, sizeof val, "%.31s", line + 4);
+				val[strcspn(val, " \t\r\n\"'")] = '\0';
+			}
+		}
+		fclose(f);
+	}
+	return parse_hud_mode(val);
+}
+
+static void sample_cpu_pct(void)
+{
+	FILE *f = fopen("/proc/stat", "r");
+	if (!f) return;
+	unsigned long long u = 0, ni = 0, sy = 0, id = 0, io = 0, ir = 0, si = 0, st = 0;
+	if (fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+		   &u, &ni, &sy, &id, &io, &ir, &si, &st) >= 4) {
+		unsigned long long idle = id + io;
+		unsigned long long total = u + ni + sy + idle + ir + si + st;
+		if (g_prev_total > 0 && total > g_prev_total) {
+			unsigned long long dt = total - g_prev_total;
+			unsigned long long di = idle - g_prev_idle;
+			int pct = (int)(((dt - di) * 100ULL + dt / 2) / dt);
+			if (pct < 0) pct = 0;
+			if (pct > 100) pct = 100;
+			g_cpu_pct = pct;
+		}
+		g_prev_total = total;
+		g_prev_idle = idle;
+	}
+	fclose(f);
+}
+
+static int read_thermal_c(const char *wanted_prefix)
+{
+	char path[128], typ[64], val[32];
+	for (int i = 0; i < 16; i++) {
+		snprintf(path, sizeof path, "/sys/class/thermal/thermal_zone%d/type", i);
+		if (read_sysfs_str(path, typ, sizeof typ) != 0) continue;
+		if (strncmp(typ, wanted_prefix, strlen(wanted_prefix)) == 0) {
+			snprintf(path, sizeof path, "/sys/class/thermal/thermal_zone%d/temp", i);
+			if (read_sysfs_str(path, val, sizeof val) == 0)
+				return atoi(val) / 1000;
+		}
+	}
+	return -1;
+}
+
+static int read_max_cpu_mhz(void)
+{
+	static const int cpus[3] = { 0, 4, 7 };
+	int mx = 0;
+	char path[96], val[32];
+	for (int i = 0; i < 3; i++) {
+		snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpus[i]);
+		if (read_sysfs_str(path, val, sizeof val) == 0) {
+			int mhz = atoi(val) / 1000;
+			if (mhz > mx) mx = mhz;
+		}
+	}
+	return mx;
+}
+
+static void read_battery_metrics(int *cap_out, int *mw_out, int *chg_out)
+{
+	static const char *ps_dirs[] = {
+		"/sys/class/power_supply/battery",
+		"/sys/class/power_supply/sc27xx-fgu",
+		NULL
+	};
+	*cap_out = -1;
+	*mw_out = 0;
+	*chg_out = 0;
+	char path[128], s[32];
+	for (int i = 0; ps_dirs[i]; i++) {
+		snprintf(path, sizeof path, "%s/capacity", ps_dirs[i]);
+		if (read_sysfs_str(path, s, sizeof s) != 0) continue;
+		*cap_out = atoi(s);
+		snprintf(path, sizeof path, "%s/status", ps_dirs[i]);
+		if (read_sysfs_str(path, s, sizeof s) == 0 && !strcasecmp(s, "Charging"))
+			*chg_out = 1;
+		long long uv = 0, ua = 0;
+		snprintf(path, sizeof path, "%s/voltage_now", ps_dirs[i]);
+		if (read_sysfs_str(path, s, sizeof s) == 0) uv = atoll(s);
+		snprintf(path, sizeof path, "%s/current_now", ps_dirs[i]);
+		if (read_sysfs_str(path, s, sizeof s) == 0) ua = atoll(s);
+		if (uv > 0 && ua != 0) {
+			long long mw = (uv / 1000) * (llabs(ua) / 1000) / 1000;
+			*mw_out = (int)mw;
+		}
+		return;
+	}
+}
+
+static void draw_hud(void)
+{
+	if (!g_hud_pixels || g_hud_w <= 0) return;
+	sample_cpu_pct();
+	int soc_c = read_thermal_c("big7-thmzone");
+	if (soc_c < 0) soc_c = read_thermal_c("soc-thmzone");
+	int gpu_c = read_thermal_c("gpu-thmzone");
+	int cpu_mhz = read_max_cpu_mhz();
+	int bat_cap = -1, bat_mw = 0, bat_chg = 0;
+	read_battery_metrics(&bat_cap, &bat_mw, &bat_chg);
+
+	g_canvas = g_hud_pixels;
+	g_cw = g_hud_w;
+	g_ch = HUD_H;
+	memset(g_hud_pixels, 0, g_hud_buf_size);
+
+	/* Sleek translucent bar themed with active theme */
+	fill_rrect(0, 0, g_hud_w, HUD_H, 12, 200, g_th->border.r, g_th->border.g, g_th->border.b);
+	fill_rrect(1, 1, g_hud_w - 2, HUD_H - 2, 11, 215,
+		   g_th->modal_bg.r, g_th->modal_bg.g, g_th->modal_bg.b);
+
+	uint8_t tr_c = g_th->text_hi.r, tg_c = g_th->text_hi.g, tb_c = g_th->text_hi.b;
+	uint8_t ar = g_th->accent.r, ag = g_th->accent.g, ab = g_th->accent.b;
+	uint8_t temp_r = tr_c, temp_g = tg_c, temp_b = tb_c;
+	if (soc_c >= 82) { temp_r = 255; temp_g = 96; temp_b = 96; }
+	else if (soc_c >= 70) { temp_r = 255; temp_g = 196; temp_b = 84; }
+
+	char seg[64];
+	int x = 14;
+	if (g_hud_mode == HUD_COMPACT) {
+		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, "CPU", ar, ag, ab);
+		x += 44;
+		snprintf(seg, sizeof seg, "%2d%%", g_cpu_pct);
+		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+		x += 58;
+
+		snprintf(seg, sizeof seg, "%dC", soc_c >= 0 ? soc_c : 0);
+		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, "SOC", ar, ag, ab);
+		x += 44;
+		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, seg, temp_r, temp_g, temp_b);
+		x += 58;
+
+		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, "BAT", ar, ag, ab);
+		x += 42;
+		snprintf(seg, sizeof seg, "%d%%", bat_cap >= 0 ? bat_cap : 0);
+		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+	} else {
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "CPU", ar, ag, ab);
+		x += 40;
+		snprintf(seg, sizeof seg, "%2d%% %.1fG", g_cpu_pct, (double)cpu_mhz / 1000.0);
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+		x += 104;
+
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "SOC", ar, ag, ab);
+		x += 40;
+		snprintf(seg, sizeof seg, "%dC", soc_c >= 0 ? soc_c : 0);
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, temp_r, temp_g, temp_b);
+		x += 48;
+
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "GPU", ar, ag, ab);
+		x += 42;
+		snprintf(seg, sizeof seg, "%dC", gpu_c >= 0 ? gpu_c : 0);
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+		x += 48;
+
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "BAT", ar, ag, ab);
+		x += 40;
+		if (bat_mw > 0)
+			snprintf(seg, sizeof seg, "%d%% %c%.1fW", bat_cap >= 0 ? bat_cap : 0,
+				 bat_chg ? '+' : '-', (double)bat_mw / 1000.0);
+		else
+			snprintf(seg, sizeof seg, "%d%%", bat_cap >= 0 ? bat_cap : 0);
+		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+	}
+}
+
+static void hide_hud(void)
+{
+	if (g_hud_lsurf) { zwlr_layer_surface_v1_destroy(g_hud_lsurf); g_hud_lsurf = NULL; }
+	if (g_hud_surf) { wl_surface_destroy(g_hud_surf); g_hud_surf = NULL; }
+	if (g_hud_buf) { wl_buffer_destroy(g_hud_buf); g_hud_buf = NULL; }
+	if (g_hud_pixels) { munmap(g_hud_pixels, g_hud_buf_size); g_hud_pixels = NULL; }
+	g_hud_buf_size = 0;
+	g_hud_w = 0;
+	g_hud_configured = 0;
+	if (g_dpy) wl_display_flush(g_dpy);
+}
+
+static void on_hud_configure(void *data, struct zwlr_layer_surface_v1 *s,
+			     uint32_t serial, uint32_t w, uint32_t h)
+{
+	(void)data; (void)w; (void)h;
+	zwlr_layer_surface_v1_ack_configure(s, serial);
+	g_hud_configured = 1;
+	if (g_hud_surf && g_hud_buf) {
+		draw_hud();
+		wl_surface_attach(g_hud_surf, g_hud_buf, 0, 0);
+		wl_surface_damage_buffer(g_hud_surf, 0, 0, g_hud_w, HUD_H);
+		wl_surface_commit(g_hud_surf);
+	}
+}
+
+static void on_hud_closed(void *data, struct zwlr_layer_surface_v1 *s)
+{
+	(void)data; (void)s;
+	g_hud_mode = HUD_OFF;
+	hide_hud();
+}
+
+static const struct zwlr_layer_surface_v1_listener g_hud_listener = {
+	.configure = on_hud_configure,
+	.closed = on_hud_closed,
+};
+
+static void update_hud(void)
+{
+	if (!g_comp || !g_shm || !g_layer_shell) return;
+	if (g_hud_mode == HUD_OFF) {
+		if (g_hud_surf) hide_hud();
+		return;
+	}
+	int want_w = (g_hud_mode == HUD_FULL) ? HUD_FULL_W : HUD_COMPACT_W;
+	if (g_hud_surf && g_hud_w != want_w)
+		hide_hud();
+
+	if (!g_hud_surf) {
+		int stride = want_w * 4;
+		g_hud_buf_size = (size_t)stride * HUD_H;
+		int fd = memfd_create("rgslide-hud", MFD_CLOEXEC);
+		if (fd < 0) return;
+		if (ftruncate(fd, (off_t)g_hud_buf_size) < 0) { close(fd); return; }
+		g_hud_pixels = mmap(NULL, g_hud_buf_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (g_hud_pixels == MAP_FAILED) { g_hud_pixels = NULL; close(fd); return; }
+		struct wl_shm_pool *pool = wl_shm_create_pool(g_shm, fd, (int32_t)g_hud_buf_size);
+		g_hud_buf = wl_shm_pool_create_buffer(pool, 0, want_w, HUD_H, stride, WL_SHM_FORMAT_ARGB8888);
+		wl_shm_pool_destroy(pool);
+		close(fd);
+		if (!g_hud_buf) { hide_hud(); return; }
+		g_hud_w = want_w;
+
+		g_hud_surf = wl_compositor_create_surface(g_comp);
+		if (!g_hud_surf) { hide_hud(); return; }
+		struct wl_region *empty = wl_compositor_create_region(g_comp);
+		if (empty) {
+			wl_surface_set_input_region(g_hud_surf, empty);
+			wl_region_destroy(empty);
+		}
+		g_hud_lsurf = zwlr_layer_shell_v1_get_layer_surface(
+			g_layer_shell, g_hud_surf, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "rgslide-hud");
+		if (!g_hud_lsurf) { hide_hud(); return; }
+		zwlr_layer_surface_v1_set_size(g_hud_lsurf, (uint32_t)want_w, HUD_H);
+		zwlr_layer_surface_v1_set_anchor(
+			g_hud_lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+		zwlr_layer_surface_v1_set_margin(g_hud_lsurf, 14, 0, 0, 16);
+		zwlr_layer_surface_v1_set_exclusive_zone(g_hud_lsurf, 0);
+		zwlr_layer_surface_v1_set_keyboard_interactivity(g_hud_lsurf, 0);
+		zwlr_layer_surface_v1_add_listener(g_hud_lsurf, &g_hud_listener, NULL);
+		wl_surface_commit(g_hud_surf);
+		g_hud_configured = 0;
+		wl_display_flush(g_dpy);
+	} else if (g_hud_configured && g_hud_buf) {
+		draw_hud();
+		wl_surface_attach(g_hud_surf, g_hud_buf, 0, 0);
+		wl_surface_damage_buffer(g_hud_surf, 0, 0, g_hud_w, HUD_H);
+		wl_surface_commit(g_hud_surf);
+		wl_display_flush(g_dpy);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	(void)lang_cols;
@@ -645,6 +953,7 @@ int main(int argc, char **argv)
 
 	lang_init();
 	g_th = rg_theme_load();
+	g_hud_mode = load_hud_mode();
 	load_font();
 
 	g_dpy = wl_display_connect(NULL);
@@ -679,6 +988,12 @@ int main(int argc, char **argv)
 	int wlfd = wl_display_get_fd(g_dpy);
 	uint64_t hide_at = 0;
 	uint64_t next_bat = now_ms() + 10000;
+	uint64_t next_hud = now_ms();
+	if (g_hud_mode != HUD_OFF) {
+		sample_cpu_pct();
+		update_hud();
+		next_hud = now_ms() + HUD_TICK_MS;
+	}
 
 	while (!g_stop) {
 		while (wl_display_prepare_read(g_dpy) != 0)
@@ -692,6 +1007,10 @@ int main(int argc, char **argv)
 		int timeout = (t >= next_bat) ? 0 : (int)(next_bat - t);
 		if (g_visible) {
 			int rem = (t >= hide_at) ? 0 : (int)(hide_at - t);
+			if (rem < timeout) timeout = rem;
+		}
+		if (g_hud_mode != HUD_OFF) {
+			int rem = (t >= next_hud) ? 0 : (int)(next_hud - t);
 			if (rem < timeout) timeout = rem;
 		}
 
@@ -742,6 +1061,21 @@ int main(int argc, char **argv)
 					snprintf(g_text, sizeof g_text, "%.95s", tr(arg));
 					updated = 1;
 					dur = OSD_HIDE_MS;
+					if (g_hud_mode != HUD_OFF) update_hud();
+				} else if (!strcmp(kind, "hud")) {
+					g_hud_mode = parse_hud_mode(arg);
+					if (g_hud_mode != HUD_OFF) {
+						sample_cpu_pct();
+						update_hud();
+						next_hud = now_ms() + HUD_TICK_MS;
+					} else {
+						hide_hud();
+					}
+					strcpy(g_kind, "perf");
+					g_pct = -1;
+					snprintf(g_text, sizeof g_text, "HUD: %.60s", tr(arg));
+					updated = 1;
+					dur = OSD_HIDE_MS;
 				} else if (!strcmp(kind, "hz") || !strcmp(kind, "perf") ||
 					   !strcmp(kind, "fan") || !strcmp(kind, "bt") ||
 					   !strcmp(kind, "usb") || !strcmp(kind, "shot") ||
@@ -763,6 +1097,10 @@ int main(int argc, char **argv)
 		t = now_ms();
 		if (g_visible && t >= hide_at)
 			hide_osd();
+		if (g_hud_mode != HUD_OFF && t >= next_hud) {
+			next_hud = t + HUD_TICK_MS;
+			update_hud();
+		}
 		if (t >= next_bat) {
 			next_bat = t + BAT_POLL_MS;
 			if (!g_visible)
@@ -770,6 +1108,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	hide_hud();
 	hide_osd();
 	if (g_buf) wl_buffer_destroy(g_buf);
 	if (g_pixels) munmap(g_pixels, g_buf_size);

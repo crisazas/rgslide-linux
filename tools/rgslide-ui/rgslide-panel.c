@@ -33,6 +33,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1864,9 +1865,51 @@ static void process_pad(Pad *p, uint64_t started_ms)
 	}
 }
 
+static uint64_t g_last_sync_ms = 0;
+static struct timespec g_vol_mtime, g_bri_mtime;
+
+static void sync_external_sliders(uint64_t now)
+{
+	if (now - g_last_sync_ms < 150 || jset.active || g_drag_slider >= 0) return;
+	g_last_sync_ms = now;
+
+	struct { const char *path; const char *needle; struct timespec *mt; } watches[2] = {
+		{ "/var/lib/rgslide/volume", "volume", &g_vol_mtime },
+		{ "/var/lib/rgslide/brightness", "brightness", &g_bri_mtime },
+	};
+	for (int w = 0; w < 2; w++) {
+		struct stat st;
+		if (stat(watches[w].path, &st) != 0) continue;
+		if (st.st_mtim.tv_sec == watches[w].mt->tv_sec &&
+		    st.st_mtim.tv_nsec == watches[w].mt->tv_nsec)
+			continue;
+		*watches[w].mt = st.st_mtim;
+		FILE *f = fopen(watches[w].path, "r");
+		if (!f) continue;
+		char buf[32];
+		int ok = (fgets(buf, sizeof buf, f) != NULL);
+		fclose(f);
+		if (!ok) continue;
+		int v = atoi(buf);
+		for (int i = 0; i < nitems; i++) {
+			if (items[i].type == T_SLIDER && !items[i].dirty && items[i].get &&
+			    strstr(items[i].get, watches[w].needle)) {
+				if (v < items[i].minv) v = items[i].minv;
+				if (v > items[i].maxv) v = items[i].maxv;
+				if (items[i].val != v) {
+					items[i].val = v;
+					items[i].loaded = 1;
+					g_dirty = 1;
+				}
+			}
+		}
+	}
+}
+
 static void tick_jobs(void)
 {
 	uint64_t now = now_ms();
+	sync_external_sliders(now);
 	int got = 0;
 	for (int i = 0; i < n_jinit; i++) {
 		if (job_poll(&jinit[i], NULL)) {
