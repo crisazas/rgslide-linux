@@ -115,10 +115,17 @@ EOF
 
 start_weston() {
     local extra_arg="${1:-}"
+    local drm_card="card0" c
+    for c in /sys/class/drm/card[0-9]; do
+        if grep -q 'DRIVER=sprd-drm-drv' "$c/device/uevent" 2>/dev/null; then
+            drm_card="$(basename "$c")"
+            break
+        fi
+    done
     env -u LD_PRELOAD -u SDL_VIDEODRIVER \
         XDG_RUNTIME_DIR="$RT_DIR" \
         __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
-        /usr/bin/weston --config="$INI_FILE" --backend=drm --drm-device=card1 \
+        /usr/bin/weston --config="$INI_FILE" --backend=drm --drm-device="$drm_card" \
         ${extra_arg} --socket=wayland-1 \
         >"$LOG_FILE" 2>&1 &
     WPID=$!

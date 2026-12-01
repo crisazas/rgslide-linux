@@ -94,10 +94,10 @@ def find_sprd_dri_debug():
 
 
 def cmd_status():
-    print("=== RG Slide Phase 1: Wayland & Direct Scanout Status ===")
+    print("=== RG Slide Wayland & Direct Scanout Status ===")
     conf = read_file(SESSION_CONF)
     print(f"Session config ({SESSION_CONF}):")
-    print(conf if conf else "  (not set -> default kmsdrm)")
+    print(conf if conf else "  (not set -> default wayland)")
 
     rc, dmesg_out, _ = run_cmd(["dmesg"])
     if rc != 0:

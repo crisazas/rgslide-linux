@@ -155,7 +155,16 @@ start_labwc() {
     ensure_labwc_config
     rm -f "${XDG_RUNTIME_DIR}"/wayland-* 2>/dev/null || true
 
-    WLR_DRM_DEVICES=/dev/dri/card1 \
+    local sprd_card="" c
+    for c in /sys/class/drm/card[0-9]; do
+        if grep -q 'DRIVER=sprd-drm-drv' "$c/device/uevent" 2>/dev/null; then
+            sprd_card="/dev/dri/$(basename "$c")"
+            break
+        fi
+    done
+    sprd_card="${sprd_card:-/dev/dri/card0}"
+
+    WLR_DRM_DEVICES="$sprd_card" \
     WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 \
     LIBSEAT_BACKEND=seatd \
     XDG_CURRENT_DESKTOP=labwc \
@@ -316,10 +325,11 @@ stop_labwc() {
 
 cleanup_session() {
     if [ "$STOP_DROIDLOOM_ON_EXIT" -eq 1 ]; then
-        if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ] && kill -0 "$LABWC_PID" 2>/dev/null; then
+        if [ -n "${WAYLAND_DISPLAY:-}" ] && pgrep -x labwc >/dev/null 2>&1; then
             start_splash "Android 17 (Droidloom)" "Closing Android and returning to ES-DE..."
         fi
         systemctl --user stop droidloom.service >/dev/null 2>&1 || true
+        stop_splash
         STOP_DROIDLOOM_ON_EXIT=0
     fi
     stop_labwc

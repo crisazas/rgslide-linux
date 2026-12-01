@@ -42,6 +42,14 @@ UI_BIN="${UI_BIN:-$ROOT_DIR/out/rgslide-ui.lang}"
 OSD_BIN="${OSD_BIN:-$ROOT_DIR/out/rgslide-osd}"
 PANEL_BIN="${PANEL_BIN:-$ROOT_DIR/out/rgslide-panel}"
 
+ensure_wayland_ui_bins() {
+    local stage_sysroot="${1:-}"
+    if [ -x "$ROOT_DIR/tools/rgslide-ui/build.sh" ]; then
+        SYSROOT="$stage_sysroot" OUT_DIR="$ROOT_DIR/out" \
+            "$ROOT_DIR/tools/rgslide-ui/build.sh" --wayland
+    fi
+}
+
 CONSOLE_USER="${CONSOLE_USER:-console}"
 WPA_GROUP="${WPA_GROUP:-sudo}"
 SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
@@ -49,6 +57,7 @@ INSTALL_ESDE="${INSTALL_ESDE:-1}"
 INSTALL_RETROARCH_STAGE="${INSTALL_RETROARCH_STAGE:-1}"
 
 check_artifacts() {
+    ensure_wayland_ui_bins "${1:-}"
     local reqs=(
         "$MOD_SRC/panfrost.ko"
         "$MOD_SRC/sprd-drm.ko"
@@ -57,6 +66,8 @@ check_artifacts() {
         "$MOD_SRC/sprd_wlan_combo.ko"
         "$MOD_SRC/sprdbt_tty.ko"
         "$UI_BIN"
+        "$OSD_BIN"
+        "$PANEL_BIN"
     )
     if [ "$INSTALL_ESDE" = "1" ]; then
         reqs+=("$ESDE_SRC/bin/es-de")
@@ -82,7 +93,7 @@ esac
 STAGE="$1"
 [ -d "$STAGE" ] || { echo "[hardware-overlay] ERROR: stage directory not found: $STAGE" >&2; exit 1; }
 
-check_artifacts
+check_artifacts "$STAGE"
 
 # Resolve console UID/GID from the target rootfs /etc/passwd when not overridden
 if [ -z "${CONSOLE_UID:-}" ] || [ -z "${CONSOLE_GID:-}" ]; then

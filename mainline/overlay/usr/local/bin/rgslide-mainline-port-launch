@@ -40,6 +40,16 @@ if [ -d "$PM_DIR" ]; then
         mkdir -p "$PM_DIR/mod_Debian GNU" 2>/dev/null || true
         cp -f "/usr/share/rgslide/ports/mod_Debian GNU/Linux.txt" "$PM_DIR/mod_Debian GNU/Linux.txt" 2>/dev/null || true
         cp -f "/usr/share/rgslide/ports/mod_Debian GNU/Linux.txt" "$PM_DIR/mod_Debian.txt" 2>/dev/null || true
+        cp -f "/usr/share/rgslide/ports/mod_Debian GNU/Linux.txt" "$PM_DIR/mod_Arch Linux.txt" 2>/dev/null || true
+        cp -f "/usr/share/rgslide/ports/mod_Debian GNU/Linux.txt" "$PM_DIR/mod_Arch Linux ARM.txt" 2>/dev/null || true
+    fi
+fi
+
+# Auto-upgrade legacy KMSDRM-hardcoded PortMaster.sh in ~/ROMs/ports so it
+# runs natively inside persistent labwc Wayland without breaking existing setups.
+if [ -r /usr/share/rgslide/ports/PortMaster.sh ] && [ -w /home/console/ROMs/ports/PortMaster.sh ]; then
+    if grep -q '^export SDL_VIDEODRIVER=kmsdrm$' /home/console/ROMs/ports/PortMaster.sh 2>/dev/null; then
+        cp -f /usr/share/rgslide/ports/PortMaster.sh /home/console/ROMs/ports/PortMaster.sh 2>/dev/null || true
     fi
 fi
 

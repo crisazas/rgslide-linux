@@ -6,11 +6,25 @@ set -u
 export HOME=/home/console
 export USER=console
 export LOGNAME=console
-export SDL_VIDEODRIVER=kmsdrm
-export SDL_KMSDRM_DEVICE_INDEX=1
-export SDL_AUDIODRIVER=alsa
+[ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
+export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 export SDL_GAMECONTROLLERCONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b4,back:b10,guide:b12,start:b11,leftstick:b13,rightstick:b14,leftshoulder:b6,rightshoulder:b7,dpup:b15,dpdown:b16,dpleft:b17,dpright:b18,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,crc:4d9b,platform:Linux,"
+
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ] && pgrep -x labwc >/dev/null 2>&1; then
+    . /run/rgslide/wayland.env
+    export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+    [ -n "${DISPLAY:-}" ] && export DISPLAY
+fi
+
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export SDL_VIDEODRIVER=wayland
+    export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
+    unset SDL_KMSDRM_DEVICE_INDEX
+else
+    export SDL_VIDEODRIVER=kmsdrm
+    export SDL_KMSDRM_DEVICE_INDEX=1
+fi
 
 PORTS_DIR="/home/console/ROMs/ports"
 TOOLS_DIR="/opt/tools"
