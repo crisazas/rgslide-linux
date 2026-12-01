@@ -24,7 +24,11 @@ KV="${KV:-6.18.60}"
 KREL="${KREL:-${KV}-rgslide-m0}"
 WITH_DROIDLOOM="${WITH_DROIDLOOM:-0}"
 WITH_DROIDLOOM_GAPPS="${WITH_DROIDLOOM_GAPPS:-0}"
-if [ "$WITH_DROIDLOOM" = "1" ]; then
+if [ "$WITH_DROIDLOOM" = "1" ] && [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
+    DEFAULT_IMG="$OUT_MAIN/rootfs-mainline-arch-droidloom-gapps-${DEVICE}.ext4"
+    DEFAULT_BASE="$OUT_MAIN/base-rootfs-arch-droidloom-gapps"
+    SIZE="${SIZE:-8192M}"
+elif [ "$WITH_DROIDLOOM" = "1" ]; then
     DEFAULT_IMG="$OUT_MAIN/rootfs-mainline-arch-droidloom-${DEVICE}.ext4"
     DEFAULT_BASE="$OUT_MAIN/base-rootfs-arch-droidloom"
     SIZE="${SIZE:-7168M}"
@@ -81,6 +85,9 @@ if [ "${REBUILD_BASE:-0}" = "1" ] || [ ! -x "$BASE_DIR/usr/bin/retroarch" ] || \
     NEED_BASE=1
 fi
 if [ "$WITH_DROIDLOOM" = "1" ] && { [ ! -x "$BASE_DIR/usr/bin/droidloomd" ] || [ ! -x "$BASE_DIR/usr/bin/labwc" ] || [ ! -x "$BASE_DIR/usr/bin/squeekboard" ] || [ ! -x "$BASE_DIR/usr/bin/thunar" ]; }; then
+    NEED_BASE=1
+fi
+if [ "$WITH_DROIDLOOM" = "1" ] && [ "$WITH_DROIDLOOM_GAPPS" = "1" ] && ! compgen -G "$BASE_DIR/var/lib/pacman/local/droidloom-gapps-*" >/dev/null 2>&1; then
     NEED_BASE=1
 fi
 
