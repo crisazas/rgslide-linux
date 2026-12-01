@@ -362,9 +362,18 @@ update_config=1
 EOF
 sudo chmod 0600 "$STAGE/etc/wpa_supplicant/wpa_supplicant-nl80211-wlan0.conf"
 
+# Silence verbose pr_info/pr_warn spam on the 115200-baud ttyS1 serial console
+# so post-resume WCN/audio logs do not cause multi-second IRQ-off UART stalls.
+sudo mkdir -p "$STAGE/etc/sysctl.d"
+sudo tee "$STAGE/etc/sysctl.d/99-rgslide-printk.conf" >/dev/null <<'EOF'
+# Keep dmesg ring buffer intact while silencing ttyS1 serial console below KERN_ERR.
+kernel.printk = 3 4 1 3
+EOF
+
 # Ensure system directories are root-owned and zero Stage 1 paths exist
 sudo chown -R 0:0 "$MOD_BASE" "$STAGE/usr/local" "$STAGE/usr/share/rgslide" \
     "$STAGE/etc/bluetooth" "$STAGE/etc/udev" "$STAGE/etc/systemd" \
+    "$STAGE/etc/sysctl.d/99-rgslide-printk.conf" \
     "$STAGE/etc/pam.d/rgslide-session" \
     "$STAGE/etc/asound.conf" "$STAGE/etc/default/rgslide-display" \
     "$STAGE/etc/rgslide-fan.conf" "$STAGE/etc/retroarch.cfg" \
