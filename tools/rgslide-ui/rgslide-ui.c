@@ -5,12 +5,15 @@
  * Mando: hat/stick = mover, A = aceptar, B = volver, X = refrescar/espacio, Y = capas del teclado, L/R = pagina, Select+Start = salir. */
 #include <SDL.h>
 #include <SDL_opengles2.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <linux/input.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -586,6 +589,26 @@ static void tick(void)
 	}
 }
 
+static void grab_sdl_joysticks(void)
+{
+	DIR *d = opendir("/proc/self/fd");
+	if (!d) return;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.') continue;
+		int fd = atoi(de->d_name);
+		if (fd < 3) continue;
+		char lp[64], tgt[128];
+		snprintf(lp, sizeof lp, "/proc/self/fd/%d", fd);
+		ssize_t n = readlink(lp, tgt, sizeof tgt - 1);
+		if (n <= 0) continue;
+		tgt[n] = '\0';
+		if (strncmp(tgt, "/dev/input/event", 16) == 0)
+			(void)ioctl(fd, EVIOCGRAB, 1);
+	}
+	closedir(d);
+}
+
 int main(int argc, char **argv)
 {
 	lang_init();
@@ -604,6 +627,7 @@ int main(int argc, char **argv)
 	SDL_GL_SetSwapInterval(1);
 	SDL_GetWindowSize(win, &wsx, &wsy);
 	for (int i = 0; i < SDL_NumJoysticks(); i++) SDL_JoystickOpen(i);
+	grab_sdl_joysticks();
 	gl_init();
 	signal(SIGPIPE, SIG_IGN);
 	if (viewonly) view_open(tr(argv[2]), argv[3], argc > 4 ? atoi(argv[4]) : 0, M_VIEW);

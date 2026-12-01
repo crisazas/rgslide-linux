@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Phase 1 Wayland + Direct Scanout control & verification utility for RG Slide.
+
+Usage:
+  rgslide-wayland-phase1 status          Show IOMMU, sprd-drm, labwc, and mode status
+  rgslide-wayland-phase1 enable [--debug] Switch session to persistent labwc Wayland
+  rgslide-wayland-phase1 disable         Switch session back to KMSDRM
+  rgslide-wayland-phase1 check-scanout   Verify hardware direct scanout via DPU IOMMU
+  rgslide-wayland-phase1 ab-toggle <0|1> Toggle sprd_drm qogirn6pro_iommu_import live
+"""
+import mmap
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+SESSION_CONF = "/etc/default/rgslide-session"
+WAYLAND_ENV = "/run/rgslide/wayland.env"
+LABWC_LOG = "/tmp/rgslide-labwc.log"
+IOMMU_PARAM = "/sys/module/sprd_drm/parameters/qogirn6pro_iommu_import"
+DRI_DEBUG_DIR = "/sys/kernel/debug/dri"
+
+
+def run_cmd(cmd, env=None):
+    try:
+        r = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=5)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, "", str(e)
+
+
+def read_file(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_wayland_env():
+    env = os.environ.copy()
+    raw = read_file(WAYLAND_ENV)
+    if raw:
+        for line in raw.splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip()
+    return env
+
+
+def write_session_conf(mode, debug=False):
+    content = (
+        "# RG Slide display session mode (kmsdrm | wayland)\n"
+        f"DISPLAY_MODE={mode}\n"
+        f"RGSLIDE_LABWC_DEBUG={'1' if debug else '0'}\n"
+    )
+    if os.geteuid() == 0:
+        with open(SESSION_CONF, "w") as f:
+            f.write(content)
+    else:
+        p = subprocess.run(
+            ["sudo", "tee", SESSION_CONF],
+            input=content,
+            text=True,
+            stdout=subprocess.DEVNULL,
+        )
+        if p.returncode != 0:
+            sys.exit(p.returncode)
+
+
+def restart_session():
+    prefix = [] if os.geteuid() == 0 else ["sudo"]
+    subprocess.call(
+        prefix + ["systemctl", "reset-failed", "rgslide-mainline-esde.service"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    rc = subprocess.call(prefix + ["systemctl", "restart", "rgslide-mainline-esde.service"])
+    if rc != 0:
+        sys.exit(rc)
+
+
+def find_sprd_dri_debug():
+    if not os.path.isdir(DRI_DEBUG_DIR):
+        return None
+    for entry in sorted(os.listdir(DRI_DEBUG_DIR)):
+        name_p = os.path.join(DRI_DEBUG_DIR, entry, "name")
+        name = read_file(name_p) or ""
+        if "sprd" in name:
+            return os.path.join(DRI_DEBUG_DIR, entry)
+    return None
+
+
+def cmd_status():
+    print("=== RG Slide Phase 1: Wayland & Direct Scanout Status ===")
+    conf = read_file(SESSION_CONF)
+    print(f"Session config ({SESSION_CONF}):")
+    print(conf if conf else "  (not set -> default kmsdrm)")
+
+    rc, dmesg_out, _ = run_cmd(["dmesg"])
+    if rc != 0:
+        rc, dmesg_out, _ = run_cmd(["sudo", "-n", "dmesg"])
+    iommu_lines = [
+        l for l in dmesg_out.splitlines()
+        if any(k in l for k in ("VAU L6P", "sprd-iommu", "dpu r6p0 iommu", "iommuvaul6p"))
+    ]
+    print("\nKernel DPU IOMMU:")
+    if iommu_lines:
+        for l in iommu_lines[-6:]:
+            print(" ", l)
+    else:
+        print("  (no sprd-iommu / dpu iommu lines found in dmesg)")
+
+    param = read_file(IOMMU_PARAM)
+    print(f"sprd_drm.qogirn6pro_iommu_import: {param if param is not None else 'N/A (older sprd-drm.ko)'}")
+
+    has_labwc = shutil.which("labwc") is not None
+    rc_pg, pids, _ = run_cmd(["pgrep", "-a", "labwc"])
+    print(f"\nlabwc installed: {'yes' if has_labwc else 'NO'}")
+    print(f"labwc running:   {pids if rc_pg == 0 else 'no'}")
+
+    wenv_raw = read_file(WAYLAND_ENV)
+    if wenv_raw:
+        print(f"Wayland env ({WAYLAND_ENV}): " + " ".join(wenv_raw.splitlines()))
+
+    if shutil.which("wlr-randr") and rc_pg == 0:
+        rc_r, out_r, _ = run_cmd(["wlr-randr"], env=read_wayland_env())
+        if rc_r == 0:
+            cur = [l.strip() for l in out_r.splitlines() if "current" in l or l.startswith("DSI-")]
+            print("wlr-randr:")
+            for l in cur:
+                print(" ", l)
+
+
+def cmd_check_scanout():
+    print("=== Direct Scanout Verification ===")
+    param = read_file(IOMMU_PARAM)
+    print(f"1. sprd_drm.qogirn6pro_iommu_import = {param}")
+
+    dri_dir = find_sprd_dri_debug()
+    if dri_dir:
+        fb_txt = read_file(os.path.join(dri_dir, "framebuffer"))
+        if fb_txt is None:
+            _, fb_txt, _ = run_cmd(["sudo", "-n", "cat", os.path.join(dri_dir, "framebuffer")])
+        state_txt = read_file(os.path.join(dri_dir, "state"))
+        if state_txt is None:
+            _, state_txt, _ = run_cmd(["sudo", "-n", "cat", os.path.join(dri_dir, "state")])
+
+        print(f"\n2. Active DRM framebuffers ({dri_dir}/framebuffer):")
+        iova_fbs = []
+        cma_fbs = []
+        if fb_txt:
+            print(fb_txt)
+            # Check for active DMA/IOVA addresses reported in framebuffer dump or state
+            for m in re.finditer(r"paddr=0x([0-9a-fA-F]+)|dma_addr=0x([0-9a-fA-F]+)", fb_txt):
+                addr = int(m.group(1) or m.group(2), 16)
+                if 0x10000000 <= addr < 0x20000000:
+                    iova_fbs.append(hex(addr))
+                else:
+                    cma_fbs.append(hex(addr))
+        if state_txt:
+            active_fb = None
+            for line in state_txt.splitlines():
+                if "plane[" in line or "fb=" in line or "crtc=" in line or "src-pos=" in line or "crtc-pos=" in line:
+                    print("  state:", line.strip())
+                    m = re.search(r"\bfb=(\d+)", line)
+                    if m and active_fb is None and int(m.group(1)) > 0:
+                        active_fb = m.group(1)
+            if active_fb:
+                print(f"  -> Primary plane currently scanning out fb={active_fb}")
+        if iova_fbs:
+            print(f"  -> FOUND IOMMU IOVA framebuffer(s): {iova_fbs} (Panfrost DMA-BUF imported via DPU VAU IOMMU!)")
+    else:
+        print("\n2. debugfs /sys/kernel/debug/dri/<sprd> not mounted or not readable (mount -t debugfs none /sys/kernel/debug)")
+
+    # Check live DPU R6P0 Layer 0 base address register via /dev/mem or devmem
+    def read_phys_u32(addr):
+        page = addr & ~0xFFF
+        off = addr & 0xFFF
+        try:
+            fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+            try:
+                mm = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ, offset=page)
+                try:
+                    return struct.unpack("<I", mm[off:off + 4])[0]
+                finally:
+                    mm.close()
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+        devmem = shutil.which("devmem") or shutil.which("devmem2")
+        if devmem:
+            rc_m, out_m, _ = run_cmd(["sudo", "-n", devmem, hex(addr)])
+            if rc_m == 0 and out_m:
+                m = re.search(r"0x[0-9a-fA-F]+", out_m.splitlines()[-1])
+                if m:
+                    return int(m.group(0), 16)
+        return None
+
+    lay0_addr = read_phys_u32(0x31000030)
+    if lay0_addr is not None:
+        print(f"\n3. Hardware DPU R6P0 LAY0_BASE_ADDR0 (0x31000030) = {hex(lay0_addr)}")
+        if 0x10000000 <= lay0_addr < 0x20000000:
+            print("   ==> CONFIRMED: DIRECT SCANOUT ACTIVE (DPU scanning Panfrost buffer via VAU IOMMU IOVA!)")
+        elif lay0_addr >= 0x80000000:
+            print("   ==> COMPOSITED / CMA SCANOUT (physical CMA buffer via VAOR_BYPASS)")
+    else:
+        print("\n3. Hardware register check skipped (run with sudo for /dev/mem read of 0x31000030)")
+
+    vau_cfg = read_phys_u32(0x31001804)
+    if vau_cfg is not None:
+        vau_ver = read_phys_u32(0x31001800)
+        vau_ppn = read_phys_u32(0x31001810)
+        vau_vpn = read_phys_u32(0x3100181c)
+        vau_rng = read_phys_u32(0x31001820)
+        print(
+            f"   Hardware VAU IOMMU: VER={hex(vau_ver or 0)} CFG={hex(vau_cfg)} "
+            f"FIRST_PPN={hex(vau_ppn or 0)} FIRST_VPN={hex(vau_vpn or 0)} VPN_RANGE={hex(vau_rng or 0)}"
+        )
+
+    print(f"\n4. Recent labwc scanout/DRM log lines ({LABWC_LOG}):")
+    log = read_file(LABWC_LOG)
+    if log:
+        hits = [
+            l for l in log.splitlines()
+            if any(k in l.lower() for k in ("scanout", "dmabuf", "drm_fb", "modifier", "tearing", "import", "cursor"))
+        ]
+        if hits:
+            for l in hits[-20:]:
+                print(" ", l)
+        else:
+            print("  (no scanout/dmabuf lines; enable with: rgslide-wayland-phase1 enable --debug)")
+    else:
+        print(f"  ({LABWC_LOG} not found)")
+
+
+def cmd_ab_toggle(val):
+    if val not in ("0", "1"):
+        print("Usage: rgslide-wayland-phase1 ab-toggle <0|1>", file=sys.stderr)
+        sys.exit(2)
+    if not os.path.exists(IOMMU_PARAM):
+        print(f"Error: {IOMMU_PARAM} not found (flash kernel with patch 0018 first)", file=sys.stderr)
+        sys.exit(1)
+    cmd = ["tee", IOMMU_PARAM] if os.geteuid() == 0 else ["sudo", "tee", IOMMU_PARAM]
+    p = subprocess.run(cmd, input=val + "\n", text=True, stdout=subprocess.DEVNULL)
+    if p.returncode != 0:
+        sys.exit(p.returncode)
+    print(f"Set qogirn6pro_iommu_import={val} (restart the fullscreen app to re-import its buffers)")
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return
+    sub = args[0]
+    if sub == "status":
+        cmd_status()
+    elif sub == "enable":
+        debug = "--debug" in args[1:]
+        if not shutil.which("labwc"):
+            print("Error: /usr/bin/labwc is not installed on this rootfs.", file=sys.stderr)
+            sys.exit(1)
+        write_session_conf("wayland", debug=debug)
+        print(f"Enabled persistent labwc Wayland session (debug={'on' if debug else 'off'}). Restarting session...")
+        restart_session()
+    elif sub == "disable":
+        write_session_conf("kmsdrm", debug=False)
+        print("Restored KMSDRM display mode. Restarting session...")
+        restart_session()
+    elif sub == "check-scanout":
+        cmd_check_scanout()
+    elif sub == "ab-toggle":
+        if len(args) < 2:
+            print("Usage: rgslide-wayland-phase1 ab-toggle <0|1>", file=sys.stderr)
+            sys.exit(2)
+        cmd_ab_toggle(args[1])
+    else:
+        print(f"Unknown subcommand: {sub}\n\n" + __doc__.strip(), file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

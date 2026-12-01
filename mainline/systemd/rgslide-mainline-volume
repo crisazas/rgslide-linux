@@ -6,12 +6,26 @@ Maps 0-100% onto AGDSP "VBC DAC0 DG Set" attenuation (100% -> DG=20, 1% -> DG=64
 """
 import os
 import shutil
+import socket
 import subprocess
 import sys
 
 STATE_FILE = "/var/lib/rgslide/volume"
 CTL_PY = "/usr/local/lib/rgslide/ctl.py"
+OSD_SOCK = "/run/rgslide/osd.sock"
 STEP = 5
+
+
+def notify_osd(v):
+    if not os.path.exists(OSD_SOCK):
+        return
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.setblocking(False)
+        s.sendto(f"vol {v}".encode(), OSD_SOCK)
+        s.close()
+    except OSError:
+        pass
 PW_UID = int(os.environ.get("RGSLIDE_PW_UID", "1000"))
 PW_RUNTIME = f"/run/user/{PW_UID}"
 
@@ -76,6 +90,14 @@ def apply_vol(v):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ).returncode
+    # Zero the VBC digital multiplier at 0% (without toggling Speaker Mute DAPM
+    # widgets, which would stop hw:0,1 DMA clocks and stall audio_sync clients).
+    mdg = "0" if v == 0 else "4096"
+    subprocess.run(
+        ["python3", CTL_PY, "set", "VBC DAC0 AUD MDG Set", mdg, mdg],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     return rc
 
 
@@ -93,18 +115,21 @@ def main():
         v = max(0, min(100, int(sys.argv[2])))
         save_vol(v)
         apply_vol(v)
+        notify_osd(v)
         print(v)
         return 0
     if cmd == "up":
         v = min(100, read_vol() + STEP)
         save_vol(v)
         apply_vol(v)
+        notify_osd(v)
         print(v)
         return 0
     if cmd == "down":
         v = max(0, read_vol() - STEP)
         save_vol(v)
         apply_vol(v)
+        notify_osd(v)
         print(v)
         return 0
     if cmd == "apply":

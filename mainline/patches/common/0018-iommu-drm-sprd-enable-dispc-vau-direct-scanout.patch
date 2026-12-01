@@ -1,0 +1,506 @@
+From: rgslide-linux <mainline@rgslide>
+Subject: [PATCH] iommu/drm: sprd: enable UMS9620 DPU VAU IOMMU for Panfrost direct scanout
+
+On Anbernic RG Slide (UMS9620 / T820), Mesa Panfrost (/dev/dri/renderD128)
+allocates Wayland client swapchain buffers via drm_gem_shmem (non-contiguous
+4 KiB scatter-gather pages), while sprd-drm (/dev/dri/card1) uses
+drm_gem_dma_prime_import_sg_table() which requires a single contiguous DMA
+address range. Without the display IOMMU enabled, Wayland compositors
+(labwc/wlroots) fail drmPrimeFDToHandle() with -EINVAL and cannot achieve
+zero-copy direct scanout for fullscreen clients.
+
+Enable the stock DPU VAU IOMMU (iommu@31001800, "unisoc,iommuvaul6p-dispc")
+and wire sprd-drm PRIME imports through dpu@31000000:
+- Match "unisoc,iommuvaul6p-dispc" in sprd-iommu using reg resource 1
+  (0x31001800), reading iova-base (0x10000000) and iova-size (0x10000000)
+  from DT and enabling SPRD_IOMMU_VAOR_BYPASS (VAU_CFG |= 0x13) so out-of-
+  range physical addresses (LK handoff logobuffer@b0000000 and sprd-drm's
+  own CMA buffers) bypass the IOMMU cleanly without glitches.
+- Fix 64-bit phys_addr_t truncation in sprd_iommu_map() and
+  sprd_iommu_iova_to_phys() (RG Slide has 8 GiB RAM up to 0x27ffff000),
+  initialize unused PTEs to prot_page_pa, add dma_wmb() before TLB flush,
+  and export sprd_iommu_vau_restore() for post-suspend DPU resume.
+- In sprd-drm: route gem_prime_import through sprd->dpu->dev via
+  drm_gem_prime_import_dev() (toggleable via qogirn6pro_iommu_import),
+  restore the DPU IOMMU after re-enabling DPU clocks on resume, and
+  explicitly advertise DRM_FORMAT_MOD_LINEAR on DPU planes so wlroots
+  linux-dmabuf-v1 SCANOUT feedback negotiates linear scanout buffers.
+
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -10,6 +10,7 @@
+ #include <linux/device.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/errno.h>
++#include <linux/io.h>
+ #include <linux/iommu.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+@@ -42,6 +43,7 @@
+ #define SPRD_VAU_DEFAULT_PPN_WR	0x18
+ #define SPRD_VAU_FIRST_VPN	0x1c
+ #define SPRD_VAU_VPN_RANGE	0x20
++#define SPRD_VAU_PT_UPDATE_ARQOS	0x34
+ 
+ enum sprd_iommu_version {
+ 	SPRD_IOMMU_EX,
+@@ -71,6 +73,9 @@
+ 	struct device		*dev;
+ 	struct iommu_device	iommu;
+ 	struct clk		*eb;
++	u32			iova_base;
++	u32			iova_size;
++	bool			is_vau_l6p;
+ };
+ 
+ struct sprd_iommu_domain {
+@@ -135,6 +140,7 @@
+ 
+ static struct iommu_domain *sprd_iommu_domain_alloc_paging(struct device *dev)
+ {
++	struct sprd_iommu_device *sdev = dev ? dev_iommu_priv_get(dev) : NULL;
+ 	struct sprd_iommu_domain *dom;
+ 
+ 	dom = kzalloc(sizeof(*dom), GFP_KERNEL);
+@@ -145,8 +151,14 @@
+ 
+ 	dom->domain.pgsize_bitmap = SPRD_IOMMU_PAGE_SIZE;
+ 
+-	dom->domain.geometry.aperture_start = 0;
+-	dom->domain.geometry.aperture_end = SZ_256M - 1;
++	if (sdev && sdev->is_vau_l6p && sdev->iova_size) {
++		dom->domain.geometry.aperture_start = sdev->iova_base;
++		dom->domain.geometry.aperture_end =
++			(unsigned long)sdev->iova_base + sdev->iova_size - 1;
++	} else {
++		dom->domain.geometry.aperture_start = 0;
++		dom->domain.geometry.aperture_end = SZ_256M - 1;
++	}
+ 	dom->domain.geometry.force_aperture = true;
+ 
+ 	return &dom->domain;
+@@ -220,10 +232,57 @@
+ 		reg_cfg = SPRD_VAU_CFG;
+ 
+ 	mask = SPRD_IOMMU_EN | SPRD_IOMMU_GATE_EN;
++	if (sdev->is_vau_l6p)
++		mask |= SPRD_IOMMU_VAOR_BYPASS;
+ 	val = en ? mask : 0;
+ 	sprd_iommu_update_bits(sdev, reg_cfg, mask, 0, val);
+ }
+ 
++static void sprd_iommu_program_hw(struct sprd_iommu_device *sdev,
++				  struct sprd_iommu_domain *dom)
++{
++	unsigned int upd_reg = (sdev->ver == SPRD_IOMMU_EX) ?
++			       SPRD_EX_UPDATE : SPRD_VAU_UPDATE;
++
++	/*
++	 * One sprd IOMMU serves one client device only; disable it before
++	 * programming the page table registers. On VAU L6P, VAOR_BYPASS keeps
++	 * out-of-range physical addresses (such as the LK framebuffer) working.
++	 */
++	sprd_iommu_hw_en(sdev, false);
++	sprd_iommu_first_ppn(dom);
++	sprd_iommu_first_vpn(dom);
++	sprd_iommu_vpn_range(dom);
++	sprd_iommu_default_ppn(sdev);
++	if (sdev->is_vau_l6p)
++		sprd_iommu_write(sdev, SPRD_VAU_PT_UPDATE_ARQOS, 7);
++	dma_wmb();
++	sprd_iommu_hw_en(sdev, true);
++	sprd_iommu_write(sdev, upd_reg, 0xffffffff);
++	if (sdev->is_vau_l6p)
++		dev_info(sdev->dev,
++			 "VAU L6P programmed: ver=%d cfg=0x%08x ppn=0x%08x vpn=0x%08x rng=0x%08x def_rd=0x%08x\n",
++			 sdev->ver,
++			 sprd_iommu_read(sdev, SPRD_VAU_CFG),
++			 sprd_iommu_read(sdev, SPRD_VAU_FIRST_PPN),
++			 sprd_iommu_read(sdev, SPRD_VAU_FIRST_VPN),
++			 sprd_iommu_read(sdev, SPRD_VAU_VPN_RANGE),
++			 sprd_iommu_read(sdev, SPRD_VAU_DEFAULT_PPN_RD));
++}
++
++void sprd_iommu_vau_restore(struct device *dev)
++{
++	struct sprd_iommu_device *sdev;
++
++	if (!dev)
++		return;
++
++	sdev = dev_iommu_priv_get(dev);
++	if (sdev && sdev->is_vau_l6p && sdev->dom)
++		sprd_iommu_program_hw(sdev, sdev->dom);
++}
++EXPORT_SYMBOL_GPL(sprd_iommu_vau_restore);
++
+ static void sprd_iommu_cleanup(struct sprd_iommu_domain *dom)
+ {
+ 	size_t pgt_size;
+@@ -264,22 +323,15 @@
+ 		if (!dom->pgt_va)
+ 			return -ENOMEM;
+ 
++		memset32(dom->pgt_va,
++			 (u32)(sdev->prot_page_pa >> SPRD_IOMMU_PAGE_SHIFT),
++			 pgt_size / sizeof(u32));
++		dma_wmb();
+ 		dom->sdev = sdev;
+ 	}
+ 
+ 	sdev->dom = dom;
+-
+-	/*
+-	 * One sprd IOMMU serves one client device only, disabled it before
+-	 * configure mapping table to avoid access conflict in case other
+-	 * mapping table is stored in.
+-	 */
+-	sprd_iommu_hw_en(sdev, false);
+-	sprd_iommu_first_ppn(dom);
+-	sprd_iommu_first_vpn(dom);
+-	sprd_iommu_vpn_range(dom);
+-	sprd_iommu_default_ppn(sdev);
+-	sprd_iommu_hw_en(sdev, true);
++	sprd_iommu_program_hw(sdev, dom);
+ 
+ 	return 0;
+ }
+@@ -293,7 +345,7 @@
+ 	unsigned long flags;
+ 	unsigned int i;
+ 	u32 *pgt_base_iova;
+-	u32 pabase = (u32)paddr;
++	phys_addr_t pabase = paddr;
+ 	unsigned long start = domain->geometry.aperture_start;
+ 	unsigned long end = domain->geometry.aperture_end;
+ 
+@@ -312,7 +364,7 @@
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+ 	for (i = 0; i < pgcount; i++) {
+-		pgt_base_iova[i] = pabase >> SPRD_IOMMU_PAGE_SHIFT;
++		pgt_base_iova[i] = (u32)(pabase >> SPRD_IOMMU_PAGE_SHIFT);
+ 		pabase += SPRD_IOMMU_PAGE_SIZE;
+ 	}
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+@@ -331,14 +383,18 @@
+ 	size_t size = pgcount * SPRD_IOMMU_PAGE_SIZE;
+ 	unsigned long start = domain->geometry.aperture_start;
+ 	unsigned long end = domain->geometry.aperture_end;
++	u32 prot_ppn = 0;
+ 
+ 	if (iova < start || (iova + size) > (end + 1))
+ 		return 0;
+ 
++	if (dom->sdev)
++		prot_ppn = (u32)(dom->sdev->prot_page_pa >> SPRD_IOMMU_PAGE_SHIFT);
++
+ 	pgt_base_iova = dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT);
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+-	memset(pgt_base_iova, 0, pgcount * sizeof(u32));
++	memset32(pgt_base_iova, prot_ppn, pgcount);
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+ 
+ 	return size;
+@@ -356,6 +412,7 @@
+ 		reg = SPRD_VAU_UPDATE;
+ 
+ 	/* clear IOMMU TLB buffer after page table updated */
++	dma_wmb();
+ 	sprd_iommu_write(dom->sdev, reg, 0xffffffff);
+ 	return 0;
+ }
+@@ -379,7 +436,7 @@
+ 		return 0;
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+-	pa = *(dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT));
++	pa = (phys_addr_t)(*(dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT)));
+ 	pa = (pa << SPRD_IOMMU_PAGE_SHIFT) + ((iova - start) & (SPRD_IOMMU_PAGE_SIZE - 1));
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+ 
+@@ -400,6 +457,8 @@
+ 
+ 	if (!dev_iommu_priv_get(dev)) {
+ 		pdev = of_find_device_by_node(args->np);
++		if (!pdev)
++			return -ENODEV;
+ 		dev_iommu_priv_set(dev, platform_get_drvdata(pdev));
+ 		platform_device_put(pdev);
+ 	}
+@@ -427,6 +486,7 @@
+ 
+ static const struct of_device_id sprd_iommu_of_match[] = {
+ 	{ .compatible = "sprd,iommu-v1" },
++	{ .compatible = "unisoc,iommuvaul6p-dispc" },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, sprd_iommu_of_match);
+@@ -468,7 +528,26 @@
+ 	if (!sdev)
+ 		return -ENOMEM;
+ 
+-	base = devm_platform_ioremap_resource(pdev, 0);
++	sdev->is_vau_l6p = of_device_is_compatible(dev->of_node,
++						   "unisoc,iommuvaul6p-dispc");
++	if (sdev->is_vau_l6p) {
++		dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++		if (of_property_read_u32(dev->of_node, "iova-base", &sdev->iova_base))
++			sdev->iova_base = 0x10000000;
++		if (of_property_read_u32(dev->of_node, "iova-size", &sdev->iova_size))
++			sdev->iova_size = SZ_256M;
++		{
++			struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++
++			if (!res)
++				res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++			base = res ? devm_ioremap(dev, res->start, resource_size(res)) : ERR_PTR(-ENODEV);
++			if (!base)
++				base = ERR_PTR(-ENOMEM);
++		}
++	} else {
++		base = devm_platform_ioremap_resource(pdev, 0);
++	}
+ 	if (IS_ERR(base)) {
+ 		dev_err(dev, "Failed to get ioremap resource.\n");
+ 		return PTR_ERR(base);
+@@ -483,33 +562,39 @@
+ 	platform_set_drvdata(pdev, sdev);
+ 	sdev->dev = dev;
+ 
+-	ret = iommu_device_sysfs_add(&sdev->iommu, dev, NULL, dev_name(dev));
++	ret = sprd_iommu_clk_enable(sdev);
+ 	if (ret)
+ 		goto free_page;
+ 
+-	ret = iommu_device_register(&sdev->iommu, &sprd_iommu_ops, dev);
+-	if (ret)
+-		goto remove_sysfs;
++	if (sdev->is_vau_l6p) {
++		u32 raw_ver = sprd_iommu_read(sdev, SPRD_IOMMU_VERSION);
+ 
+-	ret = sprd_iommu_clk_enable(sdev);
+-	if (ret)
+-		goto unregister_iommu;
++		sdev->ver = SPRD_IOMMU_VAU;
++		dev_info(dev, "VAU L6P dispc IOMMU ready (raw_ver=0x%08x iova=0x%08x+0x%08x)\n",
++			 raw_ver, sdev->iova_base, sdev->iova_size);
++	} else {
++		ret = sprd_iommu_get_version(sdev);
++		if (ret < 0) {
++			dev_err(dev, "IOMMU version(%d) is invalid.\n", ret);
++			goto disable_clk;
++		}
++		sdev->ver = ret;
++	}
+ 
+-	ret = sprd_iommu_get_version(sdev);
+-	if (ret < 0) {
+-		dev_err(dev, "IOMMU version(%d) is invalid.\n", ret);
++	ret = iommu_device_sysfs_add(&sdev->iommu, dev, NULL, dev_name(dev));
++	if (ret)
+ 		goto disable_clk;
+-	}
+-	sdev->ver = ret;
++
++	ret = iommu_device_register(&sdev->iommu, &sprd_iommu_ops, dev);
++	if (ret)
++		goto remove_sysfs;
+ 
+ 	return 0;
+ 
+-disable_clk:
+-	sprd_iommu_clk_disable(sdev);
+-unregister_iommu:
+-	iommu_device_unregister(&sdev->iommu);
+ remove_sysfs:
+ 	iommu_device_sysfs_remove(&sdev->iommu);
++disable_clk:
++	sprd_iommu_clk_disable(sdev);
+ free_page:
+ 	dma_free_coherent(sdev->dev, SPRD_IOMMU_PAGE_SIZE, sdev->prot_page_va, sdev->prot_page_pa);
+ 	return ret;
+--- a/drivers/gpu/drm/sprd/sprd_dpu.h
++++ b/drivers/gpu/drm/sprd/sprd_dpu.h
+@@ -73,6 +73,7 @@
+ struct sprd_dpu {
+ 	struct drm_crtc base;
+ 	struct drm_device *drm;
++	struct device *dev;
+ 	struct dpu_context ctx;
+ };
+ 
+--- a/drivers/gpu/drm/sprd/sprd_dpu.c
++++ b/drivers/gpu/drm/sprd/sprd_dpu.c
+@@ -7,6 +7,7 @@
+ #include <linux/delay.h>
+ #include <linux/dma-buf.h>
+ #include <linux/io.h>
++#include <linux/iommu.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+@@ -143,6 +144,11 @@
+ 	DRM_FORMAT_YVU420,
+ };
+ 
++static const u64 layer_mods[] = {
++	DRM_FORMAT_MOD_LINEAR,
++	DRM_FORMAT_MOD_INVALID,
++};
++
+ struct sprd_plane {
+ 	struct drm_plane base;
+ };
+@@ -733,12 +739,19 @@
+ 	.atomic_disable = sprd_plane_atomic_disable,
+ };
+ 
++static bool sprd_plane_format_mod_supported(struct drm_plane *plane,
++					    u32 format, u64 modifier)
++{
++	return modifier == DRM_FORMAT_MOD_LINEAR;
++}
++
+ static const struct drm_plane_funcs sprd_plane_funcs = {
+ 	.update_plane = drm_atomic_helper_update_plane,
+ 	.disable_plane	= drm_atomic_helper_disable_plane,
+ 	.reset = drm_atomic_helper_plane_reset,
+ 	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
+ 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
++	.format_mod_supported = sprd_plane_format_mod_supported,
+ };
+ 
+ static struct sprd_plane *sprd_planes_init(struct drm_device *drm)
+@@ -754,7 +767,7 @@
+ 		plane = drmm_universal_plane_alloc(drm, struct sprd_plane, base,
+ 						   1, &sprd_plane_funcs,
+ 						   layer_fmts, ARRAY_SIZE(layer_fmts),
+-						   NULL, plane_type, NULL);
++						   layer_mods, plane_type, NULL);
+ 		if (IS_ERR(plane)) {
+ 			drm_err(drm, "failed to init drm plane: %d\n", i);
+ 			return plane;
+@@ -999,10 +1012,22 @@
+ 	ctx->is_r6p0 = of_device_is_compatible(dev->of_node, "sprd,qogirn6pro-dpu");
+ 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+ 
+-	ctx->base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(ctx->base)) {
+-		dev_err(dev, "failed to map dpu registers\n");
+-		return PTR_ERR(ctx->base);
++	if (ctx->is_r6p0) {
++		struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++
++		if (!res)
++			return -ENODEV;
++		ctx->base = devm_ioremap(dev, res->start, resource_size(res));
++		if (!ctx->base) {
++			dev_err(dev, "failed to map dpu registers\n");
++			return -ENOMEM;
++		}
++	} else {
++		ctx->base = devm_platform_ioremap_resource(pdev, 0);
++		if (IS_ERR(ctx->base)) {
++			dev_err(dev, "failed to map dpu registers\n");
++			return PTR_ERR(ctx->base);
++		}
+ 	}
+ 
+ 	ctx->irq = platform_get_irq(pdev, 0);
+@@ -1046,6 +1071,7 @@
+ 		return PTR_ERR(dpu);
+ 
+ 	dpu->drm = drm;
++	dpu->dev = dev;
+ 	dev_set_drvdata(dev, dpu);
+ 
+ 	ret = sprd_dpu_context_init(dpu, dev);
+@@ -1069,6 +1095,8 @@
+ 			ctx->clk_dpi = NULL;
+ 		sprd_dpu_qogirn6pro_clks_enable(dpu);
+ 		to_sprd_drm(drm)->dpu = dpu;
++		dev_info(dev, "dpu r6p0 iommu=%s\n",
++			 device_iommu_mapped(dev) ? "enabled (direct-scanout ready)" : "disabled");
+ 	}
+ 
+ 	return 0;
+--- a/drivers/gpu/drm/sprd/sprd_drm.c
++++ b/drivers/gpu/drm/sprd/sprd_drm.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/component.h>
+ #include <linux/dma-mapping.h>
++#include <linux/iommu.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -18,6 +19,7 @@
+ #include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_of.h>
++#include <drm/drm_prime.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+ 
+@@ -40,6 +42,24 @@
+ MODULE_PARM_DESC(qogirn6pro_clk_gate,
+ 		 "Gate DPU/DSI clocks on qogirn6pro during system suspend");
+ 
++static bool qogirn6pro_iommu_import = true;
++module_param(qogirn6pro_iommu_import, bool, 0644);
++MODULE_PARM_DESC(qogirn6pro_iommu_import,
++		 "Import external DMA-BUFs through DPU VAU IOMMU for zero-copy direct scanout");
++
++static void sprd_drm_restore_dpu_iommu(struct device *dpu_dev)
++{
++	void (*restore_fn)(struct device *dev);
++
++	if (!dpu_dev || !device_iommu_mapped(dpu_dev))
++		return;
++	restore_fn = __symbol_get("sprd_iommu_vau_restore");
++	if (restore_fn) {
++		restore_fn(dpu_dev);
++		__symbol_put("sprd_iommu_vau_restore");
++	}
++}
++
+ #define DRIVER_NAME	"sprd"
+ #define DRIVER_DESC	"Spreadtrum SoCs' DRM Driver"
+ #define DRIVER_MAJOR	1
+@@ -68,12 +88,26 @@
+ 
+ DEFINE_DRM_GEM_DMA_FOPS(sprd_drm_fops);
+ 
++static struct drm_gem_object *
++sprd_gem_prime_import(struct drm_device *dev, struct dma_buf *dma_buf)
++{
++	struct sprd_drm *sprd = to_sprd_drm(dev);
++	struct device *import_dev = dev->dev;
++
++	if (qogirn6pro_iommu_import && sprd && sprd->dpu &&
++	    sprd->dpu->dev && device_iommu_mapped(sprd->dpu->dev))
++		import_dev = sprd->dpu->dev;
++
++	return drm_gem_prime_import_dev(dev, dma_buf, import_dev);
++}
++
+ static struct drm_driver sprd_drm_drv = {
+ 	.driver_features	= DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
+ 	.fops			= &sprd_drm_fops,
+ 
+ 	/* GEM Operations */
+ 	DRM_GEM_DMA_DRIVER_OPS,
++	.gem_prime_import	= sprd_gem_prime_import,
+ 
+ 	.name			= DRIVER_NAME,
+ 	.desc			= DRIVER_DESC,
+@@ -245,6 +279,7 @@
+ 	drm_info(drm, "sprd-drm qogirn6pro resume (dcs=%d)\n",
+ 		 qogirn6pro_dcs_sleep);
+ 	sprd_dpu_qogirn6pro_clks_enable(sprd->dpu);
++	sprd_drm_restore_dpu_iommu(sprd->dpu->dev);
+ 	sprd_dsi_qogirn6pro_resume(sprd->dsi, qogirn6pro_dcs_sleep);
+ 	sprd_dpu_qogirn6pro_resume(sprd->dpu);
+ 	sprd->pm_suspended = false;

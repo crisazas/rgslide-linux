@@ -1,0 +1,97 @@
+#!/bin/sh
+# Top-level display session launcher for RG Slide on mainline Linux 6.18 LTS.
+# Reads /etc/default/rgslide-session:
+#   DISPLAY_MODE=kmsdrm   (default) -> launches ES-DE directly on KMSDRM
+#   DISPLAY_MODE=wayland  (Phase 1) -> launches a single persistent labwc
+#                                      Wayland compositor hosting ES-DE,
+#                                      RetroArch, PortMaster, Droidloom & UI.
+set -u
+
+export HOME=/home/console
+export USER=console
+export LOGNAME=console
+UID_NUM="$(id -u)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+DISPLAY_MODE="wayland"
+RGSLIDE_LABWC_DEBUG="${RGSLIDE_LABWC_DEBUG:-0}"
+[ -r /etc/default/rgslide-session ] && . /etc/default/rgslide-session
+
+if [ "${DISPLAY_MODE}" != "wayland" ] || [ ! -x /usr/bin/labwc ]; then
+    exec /usr/local/bin/rgslide-mainline-esde "$@"
+fi
+
+# Ensure a clean runtime dir and state dir
+mkdir -p "${XDG_RUNTIME_DIR}" /run/rgslide 2>/dev/null || true
+chmod 700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+rm -f "${XDG_RUNTIME_DIR}"/wayland-* /run/rgslide/wayland.env /run/rgslide/stop-wayland-shell 2>/dev/null || true
+
+# Cold-boot DPU R6P0 warmup at 60 Hz before labwc takes DRM master so later
+# wlr-randr switches to 90/120 Hz never hit the UMS9620 DPU handshake timeout.
+if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
+    /usr/local/sbin/rgslide-mainline-refresh --drm 60 2>/dev/null || true
+fi
+
+# Write dedicated RG Slide labwc config tuned for fullscreen Direct Scanout:
+# - No server-side titlebars (client decorations only)
+# - reuseOutputMode=yes preserves the 60 Hz warm-started DPU mode on startup
+# - allowTearing=fullscreen enables low-latency async page-flips when supported
+# - HideCursor removes software cursor overhead (sprd-drm has no cursor plane)
+# - Touchscreen mapped directly to DSI-1 without synthetic mouse cursor motion
+LABWC_CFG_DIR="${HOME}/.config/labwc-rgslide"
+mkdir -p "${LABWC_CFG_DIR}"
+cat > "${LABWC_CFG_DIR}/rc.xml" <<'EOF'
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>client</decoration>
+    <gap>0</gap>
+    <reuseOutputMode>yes</reuseOutputMode>
+    <allowTearing>fullscreen</allowTearing>
+  </core>
+  <placement>
+    <policy>center</policy>
+  </placement>
+  <touch mapToOutput="DSI-1" mouseEmulation="no" />
+  <windowRules>
+    <windowRule identifier="rgslide-ui*" serverDecoration="no" allowAlwaysOnTop="yes">
+      <action name="Maximize"/>
+      <action name="HideCursor"/>
+    </windowRule>
+    <windowRule identifier="*" serverDecoration="no">
+      <action name="Maximize"/>
+      <action name="HideCursor"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>
+EOF
+
+# Auto-detect the sprd-drm KMS node (/dev/dri/card0 or /dev/dri/card1) since
+# module load order between sprd-drm and panfrost can vary across boots.
+SPRD_CARD=""
+for c in /sys/class/drm/card[0-9]; do
+    if grep -q 'DRIVER=sprd-drm-drv' "$c/device/uevent" 2>/dev/null; then
+        SPRD_CARD="/dev/dri/$(basename "$c")"
+        break
+    fi
+done
+SPRD_CARD="${SPRD_CARD:-/dev/dri/card0}"
+
+# Pick seat backend: prefer seatd when active (Arch), otherwise logind (Debian/PAM)
+if [ -S /run/seatd.sock ]; then
+    export LIBSEAT_BACKEND=seatd
+else
+    export LIBSEAT_BACKEND=logind
+fi
+
+export WLR_DRM_DEVICES="${SPRD_CARD}"
+export WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
+export XDG_CURRENT_DESKTOP=labwc
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+
+LABWC_ARGS="-C ${LABWC_CFG_DIR} -s /usr/local/bin/rgslide-wayland-shell"
+if [ "${RGSLIDE_LABWC_DEBUG}" = "1" ]; then
+    exec /usr/bin/labwc -d ${LABWC_ARGS} >/tmp/rgslide-labwc.log 2>&1
+fi
+exec /usr/bin/labwc ${LABWC_ARGS} >/tmp/rgslide-labwc.log 2>&1

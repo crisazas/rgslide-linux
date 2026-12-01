@@ -57,6 +57,42 @@ if [ $# -lt 1 ]; then
     exit 2
 fi
 
+# If a persistent Wayland compositor (labwc + XWayland) is already running,
+# run directly inside it instead of spawning a second Weston instance.
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ] && pgrep -x labwc >/dev/null 2>&1; then
+    . /run/rgslide/wayland.env
+    export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+    [ -n "${DISPLAY:-}" ] && export DISPLAY
+fi
+
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -S "${XDG_RUNTIME_DIR:-/run/user/${UID_TAG}}/${WAYLAND_DISPLAY}" ]; then
+    if [ -z "${DISPLAY:-}" ]; then
+        for sock in /tmp/.X11-unix/X*; do
+            if [ -S "$sock" ]; then
+                export DISPLAY=":${sock##*/X}"
+                break
+            fi
+        done
+    fi
+    export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+    [ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
+    export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
+    export ALSOFT_DRIVERS="${ALSOFT_DRIVERS:-alsa}"
+    export SDL_GAMECONTROLLERCONFIG_FILE=/home/console/.config/SDL-GameControllerDB/gamecontrollerdb.txt
+    if [ -d /usr/lib/aarch64-linux-gnu ]; then
+        export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu${WRAPPED_LIBRARY_PATH:+:$WRAPPED_LIBRARY_PATH}"
+    else
+        export LD_LIBRARY_PATH="/usr/lib${WRAPPED_LIBRARY_PATH:+:$WRAPPED_LIBRARY_PATH}"
+    fi
+    if [ -x "$1" ] && ldd "$1" 2>/dev/null | grep -qE 'libwayland-client|libSDL2-2\.0'; then
+        export SDL_VIDEODRIVER=wayland
+        export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
+    else
+        export SDL_VIDEODRIVER=x11
+    fi
+    exec env "${GAME_ENV[@]}" "$@"
+fi
+
 trap stop_weston EXIT INT TERM
 stop_weston
 

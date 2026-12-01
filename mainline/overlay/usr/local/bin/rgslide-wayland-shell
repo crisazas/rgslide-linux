@@ -1,0 +1,71 @@
+#!/bin/sh
+# Startup shell running inside the persistent labwc Wayland compositor.
+# Publishes WAYLAND_DISPLAY / DISPLAY to /run/rgslide/wayland.env and systemd
+# user env, applies configured refresh rate via wlr-randr, starts the on-screen
+# keyboard daemon if installed, and supervises ES-DE inside the same session.
+set -u
+
+export HOME=/home/console
+export USER=console
+export LOGNAME=console
+UID_NUM="$(id -u)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+export XDG_CURRENT_DESKTOP=labwc
+
+# Publish live Wayland + XWayland environment for helpers (refresh, hotkeyd, SSH, Droidloom)
+mkdir -p /run/rgslide 2>/dev/null || true
+{
+    printf 'WAYLAND_DISPLAY=%s\n' "${WAYLAND_DISPLAY:-wayland-0}"
+    printf 'XDG_RUNTIME_DIR=%s\n' "${XDG_RUNTIME_DIR}"
+    printf 'XDG_CURRENT_DESKTOP=labwc\n'
+    [ -n "${DISPLAY:-}" ] && printf 'DISPLAY=%s\n' "${DISPLAY}"
+} > /run/rgslide/wayland.env 2>/dev/null || true
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user set-environment \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
+        XDG_CURRENT_DESKTOP=labwc \
+        ${DISPLAY:+DISPLAY="${DISPLAY}"} 2>/dev/null || true
+fi
+
+# Apply configured ES-DE refresh rate via wlr-randr (60/90/120 Hz)
+if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
+    /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
+fi
+
+# Start lightweight wlr-layer-shell OSD daemon (volume/brightness pills)
+OSD_PID=""
+if [ -x /usr/local/bin/rgslide-osd ] && ! pgrep -x rgslide-osd >/dev/null 2>&1; then
+    WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
+        /usr/local/bin/rgslide-osd >/tmp/rgslide-osd.log 2>&1 &
+    OSD_PID=$!
+fi
+
+# Start Wayland on-screen keyboard if installed (stays hidden until a text field focuses)
+OSK_PID=""
+if command -v squeekboard >/dev/null 2>&1 && ! pgrep -x squeekboard >/dev/null 2>&1; then
+    if command -v gsettings >/dev/null 2>&1; then
+        gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true >/dev/null 2>&1 || true
+    fi
+    GDK_BACKEND=wayland WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
+        /usr/bin/squeekboard >/tmp/rgslide-squeekboard.log 2>&1 &
+    OSK_PID=$!
+fi
+
+cleanup() {
+    [ -n "${OSD_PID}" ] && kill -TERM "${OSD_PID}" 2>/dev/null || true
+    [ -n "${OSK_PID}" ] && kill -TERM "${OSK_PID}" 2>/dev/null || true
+    rm -f /run/rgslide/wayland.env /run/rgslide/osd.sock 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+# Supervise ES-DE inside the persistent compositor so ES-DE restarts never tear down labwc
+while [ ! -e /run/rgslide/stop-wayland-shell ]; do
+    [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}" ] || break
+    /usr/local/bin/rgslide-mainline-esde
+    rc=$?
+    [ -e /run/rgslide/stop-wayland-shell ] && break
+    [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}" ] || break
+    # Brief pause on rapid exit to avoid busy-looping
+    [ "$rc" -ne 0 ] && sleep 1 || sleep 0.3
+done

@@ -155,9 +155,36 @@ class RetroArchRun:
             pass
 
 
+def is_wayland_active():
+    wdisp = os.environ.get("WAYLAND_DISPLAY", "")
+    rt = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000")
+    if wdisp and os.path.exists(os.path.join(rt, wdisp)):
+        return True
+    try:
+        env = {}
+        with open("/run/rgslide/wayland.env") as f:
+            for line in f:
+                line = line.strip()
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    env[k.strip()] = v.strip()
+        wdisp = env.get("WAYLAND_DISPLAY", "")
+        rt = env.get("XDG_RUNTIME_DIR", rt)
+        if wdisp and os.path.exists(os.path.join(rt, wdisp)):
+            os.environ["WAYLAND_DISPLAY"] = wdisp
+            os.environ["XDG_RUNTIME_DIR"] = rt
+            if env.get("DISPLAY"):
+                os.environ["DISPLAY"] = env["DISPLAY"]
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def run_panel():
     set_session("panel")
-    set_refresh("es")
+    if not is_wayland_active():
+        set_refresh("es")
     try:
         return subprocess.call(shlex.split(PANEL_CMD))
     except OSError as e:
@@ -167,6 +194,7 @@ def run_panel():
 
 def run_retroarch(core, rom):
     clear_all_flags()
+    wl = is_wayland_active()
     while True:
         g = RetroArchRun(core, rom)
         set_session("game")
@@ -186,6 +214,19 @@ def run_retroarch(core, rom):
                     if (time.monotonic() - started) < 1.5:
                         continue
                     buzz(1, 90)
+                    if wl:
+                        # Persistent Wayland compositor: pause RetroArch and open
+                        # the Control Panel right on top without killing the core.
+                        g.send("PAUSE_TOGGLE")
+                        run_panel()
+                        if take_flag(KILL_FILE) or take_flag(EXIT_FILE):
+                            action = "exit"
+                            g.quit_cleanly("Guardando y saliendo...")
+                            break
+                        clear_all_flags()
+                        set_session("game")
+                        g.send("PAUSE_TOGGLE")
+                        continue
                     action = "panel"
                     g.quit_cleanly("Guardando y abriendo Panel...")
                     break
@@ -257,6 +298,7 @@ def _cleanup_port_helpers():
 
 def run_generic(cmd):
     clear_all_flags()
+    wl = is_wayland_active()
     set_session("game")
     p = subprocess.Popen(cmd, start_new_session=True)
     started = time.monotonic()
@@ -279,6 +321,26 @@ def run_generic(cmd):
                 if (time.monotonic() - started) < 1.5:
                     continue
                 buzz(1, 90)
+                if wl:
+                    # Persistent Wayland compositor: freeze port group, show
+                    # Control Panel over Wayland, then resume or close cleanly.
+                    _kill_group(p, signal.SIGSTOP)
+                    run_panel()
+                    if take_flag(KILL_FILE) or take_flag(EXIT_FILE):
+                        _kill_group(p, signal.SIGCONT)
+                        _kill_group(p, signal.SIGTERM)
+                        try:
+                            p.wait(QUIT_TIMEOUT)
+                        except subprocess.TimeoutExpired:
+                            _kill_group(p, signal.SIGKILL)
+                            p.wait()
+                        _cleanup_port_helpers()
+                        clear_all_flags()
+                        return 0
+                    clear_all_flags()
+                    set_session("game")
+                    _kill_group(p, signal.SIGCONT)
+                    continue
                 _kill_group(p, signal.SIGTERM)
                 try:
                     p.wait(QUIT_TIMEOUT)

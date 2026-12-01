@@ -1,7 +1,7 @@
 [Unit]
-Description=ES-DE Frontend on RG Slide mainline Linux 6.18 (Mesa Panfrost KMSDRM)
+Description=ES-DE Frontend / Wayland Session on RG Slide mainline Linux 6.18 (Mesa Panfrost)
 ConditionKernelVersion=>=6.0
-After=rgslide-mainline-modules.service rgslide-mainline-audiod.service rgslide-mainline-brightness.service systemd-logind.service
+After=rgslide-mainline-modules.service rgslide-mainline-audiod.service rgslide-mainline-brightness.service systemd-logind.service seatd.service
 Wants=rgslide-mainline-modules.service rgslide-mainline-audiod.service
 StartLimitIntervalSec=120
 StartLimitBurst=5
@@ -14,7 +14,7 @@ SupplementaryGroups=video render input audio
 PAMName=rgslide-session
 WorkingDirectory=/home/console
 Environment=HOME=/home/console USER=console LOGNAME=console
-ExecStart=/usr/local/bin/rgslide-mainline-esde
+ExecStart=/usr/local/bin/rgslide-mainline-session
 Restart=always
 RestartSec=1
 TimeoutStopSec=15

@@ -39,6 +39,7 @@ RA_ASSETS_SRC="${RA_ASSETS_SRC:-$ROOT_DIR/out/ra-assets-x/usr/share/libretro/ass
 
 UI_BIN="${UI_BIN:-$ROOT_DIR/out/rgslide-ui.lang}"
 [ -x "$UI_BIN" ] || UI_BIN="$ROOT_DIR/out/rgslide-ui"
+OSD_BIN="${OSD_BIN:-$ROOT_DIR/out/rgslide-osd}"
 
 CONSOLE_USER="${CONSOLE_USER:-console}"
 WPA_GROUP="${WPA_GROUP:-sudo}"
@@ -197,16 +198,29 @@ sudo chown -R "${CONSOLE_UID}:${CONSOLE_GID}" "$STAGE/opt/retroarch/saves" "$STA
 sudo chmod -R u+rwX,go+rX,go-w "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
     "$STAGE/opt/retroarch/system" "$STAGE/opt/retroarch/config" "$STAGE/opt/retroarch/info" 2>/dev/null || true
 
-# Install rgslide-ui binary + native Mesa Panfrost KMS wrapper
+# Install rgslide-ui binary + native Mesa Panfrost Wayland/KMS wrapper
 sudo install -m 0755 "$UI_BIN" "$STAGE/usr/local/bin/rgslide-ui.bin"
+if [ -x "$OSD_BIN" ]; then
+    sudo install -m 0755 "$OSD_BIN" "$STAGE/usr/local/bin/rgslide-osd"
+fi
 sudo tee "$STAGE/usr/local/bin/rgslide-ui" >/dev/null <<EOF
 #!/bin/sh
 [ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
-export SDL_VIDEODRIVER=kmsdrm
-export SDL_KMSDRM_DEVICE_INDEX=1
 export SDL_AUDIODRIVER="\${SDL_AUDIODRIVER:-${SDL_AUDIODRIVER}}"
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
-[ -d /opt/es-de/lib/sdl2 ] && export LD_LIBRARY_PATH="/opt/es-de/lib/sdl2\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+if [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ] && pgrep -x labwc >/dev/null 2>&1; then
+    . /run/rgslide/wayland.env
+    export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+fi
+if [ -n "\${WAYLAND_DISPLAY:-}" ]; then
+    export SDL_VIDEODRIVER=wayland
+    export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
+    unset SDL_KMSDRM_DEVICE_INDEX
+else
+    export SDL_VIDEODRIVER=kmsdrm
+    export SDL_KMSDRM_DEVICE_INDEX=1
+    [ -d /opt/es-de/lib/sdl2 ] && export LD_LIBRARY_PATH="/opt/es-de/lib/sdl2\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+fi
 exec /usr/local/bin/rgslide-ui.bin "\$@"
 EOF
 sudo chmod 0755 "$STAGE/usr/local/bin/rgslide-ui"

@@ -53,10 +53,16 @@ install_into_dir() {
     done
 
     # Stage 2 bin wrappers
-    for f in rgslide-mainline-esde rgslide-mainline-retroarch; do
+    for f in rgslide-mainline-session rgslide-mainline-esde rgslide-mainline-retroarch; do
         install -m 0755 "$HERE/$f" "$BIN/$f"
     done
     install -m 0644 "$HERE/rgslide-mainline-retroarch.cfg" "$ROOT/etc/rgslide-mainline-retroarch.cfg"
+
+    # Preserve PipeWire audio bridge when deploying onto a PipeWire rootfs (Arch ARM)
+    local HAS_PIPEWIRE=0
+    if [ -x "$ROOT/usr/bin/pipewire" ] || grep -q 'type pipewire' "$ROOT/etc/asound.conf" 2>/dev/null; then
+        HAS_PIPEWIRE=1
+    fi
 
     # Stage 2 systemd units
     for u in \
@@ -72,6 +78,11 @@ install_into_dir() {
         rgslide-mainline-sleep.service \
         rgslide-mainline-esde.service \
         rgslide-resize.service; do
+        if [ "$u" = "rgslide-mainline-audiod.service" ] && [ "$HAS_PIPEWIRE" = "1" ]; then
+            rm -f "$WANTS/$u"
+            ln -sfn /dev/null "$SYS/$u"
+            continue
+        fi
         install -m 0644 "$HERE/$u" "$SYS/$u"
         ln -sf "/etc/systemd/system/$u" "$WANTS/$u"
     done
@@ -117,12 +128,15 @@ EOF
     if [ -d "$OVERLAY_DIR" ]; then
         # Use tar --keep-directory-symlink so distro layouts where /usr/sbin -> bin (e.g. Arch)
         # merge cleanly instead of failing on directory-over-symlink copies.
-        tar -C "$OVERLAY_DIR" --exclude='__pycache__' -cf - . \
+        tar -C "$OVERLAY_DIR" --exclude='__pycache__' \
+            $( [ "$HAS_PIPEWIRE" = "1" ] && printf '%s' '--exclude=./etc/asound.conf' ) \
+            -cf - . \
             | tar -C "$ROOT" --keep-directory-symlink --no-overwrite-dir --no-same-owner -xpf -
         chmod 0755 "$ROOT/etc/bluetooth" 2>/dev/null || true
         chmod 0755 "$BIN/rgslide-ctl" "$BIN/rgslide-bt-pair" "$BIN/rgslide-esde-retroarch" \
             "$BIN/rgslide-mainline-port-launch" "$BIN/rgslide-mainline-westonwrap.sh" \
-            "$BIN/rgslide-droidloom" \
+            "$BIN/rgslide-droidloom" "$BIN/rgslide-wayland-shell" \
+            "$BIN/rgslide-wayland-phase1" \
             "$SBIN/rgslide-resize" \
             "$SBIN/rgslide-rumble" "$SBIN/rgslide-clock" \
             "$ROOT/usr/sbin/mount.squashfs" \

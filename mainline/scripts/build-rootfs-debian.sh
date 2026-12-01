@@ -33,7 +33,8 @@ MAINLINE_PKGS="systemd systemd-sysv init systemd-resolved systemd-timesyncd \
   libsdl2-ttf-2.0-0 libsdl2-net-2.0-0 libsdl2-gfx-1.0-0 libopenal1 \
   libvorbisfile3 libmodplug1 libopusfile0 libtheora0 fonts-noto-core \
   fonts-dejavu-core libinih1 libavcodec61 libavfilter10 libavformat61 \
-  libavutil59 libfreetype6 libharfbuzz0b libicu76 retroarch squashfuse fuse3 weston xwayland"
+  libavutil59 libfreetype6 libharfbuzz0b libicu76 retroarch squashfuse fuse3 \
+  weston xwayland labwc wlr-randr"
 
 # Fail fast if required local kernel/module/UI artifacts are missing
 DEVICE="$DEVICE" KV="$KV" KREL="$KREL" \

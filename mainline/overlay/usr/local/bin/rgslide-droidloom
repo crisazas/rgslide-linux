@@ -293,8 +293,8 @@ open_control_panel() {
 
 stop_labwc() {
     stop_splash
-    stop_osk
     if [ "$OWNED_LABWC" -eq 1 ] && [ -n "$LABWC_PID" ]; then
+        stop_osk
         if kill -0 "$LABWC_PID" 2>/dev/null; then
             kill -TERM "$LABWC_PID" 2>/dev/null || true
             local i

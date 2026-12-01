@@ -1,6 +1,7 @@
 #!/bin/sh
-# Native ES-DE launcher for RG Slide on mainline Linux 6.18 + Mesa Panfrost KMSDRM.
-# Uses Debian's upstream SDL2 + Mesa GLVND (50_mesa.json), zero libhybris.
+# Native ES-DE launcher for RG Slide on mainline Linux 6.18 + Mesa Panfrost.
+# Automatically uses Wayland when running inside a persistent labwc session
+# (WAYLAND_DISPLAY set), and falls back to KMSDRM otherwise. Zero libhybris.
 set -u
 
 [ -f /etc/default/rgslide-audio ] && . /etc/default/rgslide-audio
@@ -8,25 +9,43 @@ set -u
 export HOME=/home/console
 export USER=console
 export LOGNAME=console
-export SDL_VIDEODRIVER=kmsdrm
-export SDL_KMSDRM_DEVICE_INDEX=1
 export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"
 export SDL_GAMECONTROLLERCONFIG="19009b4d4b4800000111000000010000,retrogame_joypad,a:b0,b:b1,x:b3,y:b4,back:b10,guide:b12,start:b11,leftstick:b13,rightstick:b14,leftshoulder:b6,rightshoulder:b7,dpup:b15,dpdown:b16,dpleft:b17,dpright:b18,leftx:a0,lefty:a1,rightx:a3,righty:a4,lefttrigger:a2,righttrigger:a5,platform:Linux,"
 export SDL_GAMECONTROLLERCONFIG_FILE=/home/console/.config/SDL-GameControllerDB/gamecontrollerdb.txt
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
-if [ -d /usr/lib/aarch64-linux-gnu ]; then
-    export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-elif [ -d /opt/es-de/lib/sdl2 ]; then
-    export LD_LIBRARY_PATH="/opt/es-de/lib/sdl2:/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ] && pgrep -x labwc >/dev/null 2>&1; then
+    . /run/rgslide/wayland.env
+    export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+    [ -n "${DISPLAY:-}" ] && export DISPLAY
+fi
+
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    export SDL_VIDEODRIVER=wayland
+    export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
+    unset SDL_KMSDRM_DEVICE_INDEX
+    if [ -d /usr/lib/aarch64-linux-gnu ]; then
+        export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    else
+        # Prefer system Wayland/EGL/SDL2 libs on Arch so SDL2 Wayland matches labwc/Mesa
+        export LD_LIBRARY_PATH="/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
 else
-    export LD_LIBRARY_PATH="/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export SDL_VIDEODRIVER=kmsdrm
+    export SDL_KMSDRM_DEVICE_INDEX=1
+    if [ -d /usr/lib/aarch64-linux-gnu ]; then
+        export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    elif [ -d /opt/es-de/lib/sdl2 ]; then
+        export LD_LIBRARY_PATH="/opt/es-de/lib/sdl2:/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    else
+        export LD_LIBRARY_PATH="/usr/lib:/opt/es-de/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
 fi
 
 mkdir -p /run/rgslide 2>/dev/null || true
 echo menu > /run/rgslide/session 2>/dev/null || true
 
-# Apply configured refresh rate (60/120 Hz from /etc/default/rgslide-display)
-# before SDL2 KMSDRM initializes so ES-DE inherits the active CRTC mode.
+# Apply configured refresh rate (60/90/120 Hz from /etc/default/rgslide-display)
 if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
     /usr/local/sbin/rgslide-mainline-refresh es 2>/dev/null || true
 fi

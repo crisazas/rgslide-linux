@@ -35,7 +35,11 @@ set_pct() {
     echo $(( (p * MAX + 50) / 100 )) > "$BL/brightness" || exit 1
     mkdir -p "$(dirname "$STATE")"
     echo "$p" > "$STATE"
-    get
+    out=$(get)
+    if [ "${2:-1}" != "0" ] && [ -S /run/rgslide/osd.sock ] && [ -x /usr/local/bin/rgslide-osd ]; then
+        /usr/local/bin/rgslide-osd --send "bri $out" 2>/dev/null || true
+    fi
+    echo "$out"
 }
 
 case "${1:-get}" in
@@ -51,6 +55,6 @@ case "${1:-get}" in
         [ -r "$STATE" ] || exit 0
         v=$(cat "$STATE")
         case "$v" in ''|*[!0-9]*) exit 0 ;; esac
-        set_pct "$v" ;;
+        set_pct "$v" 0 ;;
     *) echo "usage: $0 get|raw|max_brightness|set N|up|down|restore" >&2; exit 2 ;;
 esac
