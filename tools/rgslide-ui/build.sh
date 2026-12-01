@@ -64,7 +64,9 @@ command -v "$CC" >/dev/null 2>&1 || {
 if [ -z "${INC_DIR:-}" ]; then
     for cand in \
         "${SYSROOT:+${SYSROOT}/usr/include}" \
+        "$ROOT_DIR/out/mainline/base-rootfs-arch-droidloom-gapps/usr/include" \
         "$ROOT_DIR/out/mainline/base-rootfs-arch-droidloom/usr/include" \
+        "$ROOT_DIR/out/mainline/base-rootfs-arch/usr/include" \
         "$ROOT_DIR/out/mainline/base-rootfs/usr/include" \
         "/usr/aarch64-linux-gnu/include" \
         "/usr/include"; do
@@ -82,7 +84,9 @@ if [ -z "${LIB_DIR:-}" ]; then
         "$ROOT_DIR/out/mainline/base-rootfs/usr/lib/aarch64-linux-gnu" \
         "${SYSROOT:+${SYSROOT}/usr/lib/aarch64-linux-gnu}" \
         "${SYSROOT:+${SYSROOT}/usr/lib}" \
+        "$ROOT_DIR/out/mainline/base-rootfs-arch-droidloom-gapps/usr/lib" \
         "$ROOT_DIR/out/mainline/base-rootfs-arch-droidloom/usr/lib" \
+        "$ROOT_DIR/out/mainline/base-rootfs-arch/usr/lib" \
         "/usr/lib/aarch64-linux-gnu" \
         "/usr/lib"; do
         if [ -n "$cand" ] && [ -e "$cand/libwayland-client.so.0" ]; then

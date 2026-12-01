@@ -39,11 +39,18 @@ third-party software components under their respective licenses:
    - AOSP bionic (Android 13): BSD / Apache-2.0
    - SDL2 2.32.4: zlib License
 
-7. Debian 13 (Trixie) arm64 base packages (in prebuilt release images)
+7. Debian 13 (Trixie) arm64 / Arch Linux ARM base packages (in prebuilt release images)
    - Distributed under their respective free/open-source licenses; source
-     packages are available from Debian (https://deb.debian.org/debian/).
+     packages are available from Debian (https://deb.debian.org/debian/) and
+     Arch Linux ARM (https://archlinuxarm.org/).
 
-8. Proprietary device blobs (in prebuilt release images ONLY, NOT in Git)
+8. Droidloom (optional Android 17 Wayland runtime in Arch + Droidloom images)
+   - Upstream: https://github.com/denialwm/droidloom
+   - Installed directly from the upstream Droidloom pacman repository
+     (droidloom-runtime, droidloom-image, and optional droidloom-gapps)
+     without modifying upstream package files.
+
+9. Proprietary device blobs (in prebuilt release images ONLY, NOT in Git)
    - Prebuilt release images contain vendor binaries extracted from stock
      Anbernic RG Slide firmware (Arm Mali-G57 libGLES_mali.so, Android vendor
      libraries, Unisoc kernel 5.4.233 modules, Wi-Fi/BT firmware, FDL1/FDL2).

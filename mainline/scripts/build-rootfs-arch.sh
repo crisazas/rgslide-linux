@@ -53,8 +53,8 @@ ARCH_PKGS="base systemd systemd-sysvcompat sudo openssh e2fsprogs kmod \
   libglvnd glu sdl2-compat sdl2_mixer sdl2_image sdl2_ttf sdl2_net sdl2_gfx \
   openal libvorbis libmodplug opusfile libtheora noto-fonts ttf-dejavu \
   libinih ffmpeg freetype2 harfbuzz icu retroarch squashfuse fuse3 weston \
-  xorg-xwayland labwc seatd wlr-randr"
-DROIDLOOM_PKGS="wayland-utils grim squeekboard thunar adwaita-icon-theme \
+  xorg-xwayland labwc seatd wlr-randr grim"
+DROIDLOOM_PKGS="wayland-utils squeekboard thunar adwaita-icon-theme \
   hicolor-icon-theme python-gobject android-tools droidloom-runtime droidloom-image"
 if [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
     DROIDLOOM_PKGS="$DROIDLOOM_PKGS droidloom-gapps"

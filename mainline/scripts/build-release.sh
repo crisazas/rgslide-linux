@@ -19,6 +19,7 @@ OUT_MAIN="$ROOT_DIR/out/mainline"
 DEVICE="${DEVICE:-rgslide}"
 DISTRO="${DISTRO:-debian}"
 WITH_DROIDLOOM="${WITH_DROIDLOOM:-0}"
+WITH_DROIDLOOM_GAPPS="${WITH_DROIDLOOM_GAPPS:-0}"
 MISC_SLOT="${MISC_SLOT:-b}"
 ZSTD_LEVEL="${ZSTD_LEVEL:-9}"
 
@@ -29,7 +30,7 @@ for arg in "$@"; do
         --all) RUN_ALL=1 ;;
         -h|--help)
             echo "Usage: $0 [--all] [version]"
-            echo "Env: DEVICE=rgslide DISTRO=debian|arch WITH_DROIDLOOM=0|1 MISC_SLOT=b ZSTD_LEVEL=9"
+            echo "Env: DEVICE=rgslide DISTRO=debian|arch WITH_DROIDLOOM=0|1 WITH_DROIDLOOM_GAPPS=0|1 MISC_SLOT=b ZSTD_LEVEL=9"
             exit 0
             ;;
         *) VERSION="$arg" ;;
@@ -45,7 +46,11 @@ case "$DISTRO" in
         ROOTFS_DESC="Debian 13 arm64 + Mesa Panfrost + ES-DE + RetroArch"
         ;;
     arch)
-        if [ "$WITH_DROIDLOOM" = "1" ]; then
+        if [ "$WITH_DROIDLOOM" = "1" ] && [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
+            ROOTFS_IMG="${ROOTFS_IMG:-$OUT_MAIN/rootfs-mainline-arch-droidloom-gapps-${DEVICE}.ext4}"
+            DISTRO_TAG="-arch-droidloom-gapps"
+            ROOTFS_DESC="Arch Linux ARM aarch64 + Mesa Panfrost + PipeWire + Droidloom (Android 17 + GApps) + ES-DE + RetroArch"
+        elif [ "$WITH_DROIDLOOM" = "1" ]; then
             ROOTFS_IMG="${ROOTFS_IMG:-$OUT_MAIN/rootfs-mainline-arch-droidloom-${DEVICE}.ext4}"
             DISTRO_TAG="-arch-droidloom"
             ROOTFS_DESC="Arch Linux ARM aarch64 + Mesa Panfrost + PipeWire + Droidloom (Android 17) + ES-DE + RetroArch"
@@ -69,7 +74,7 @@ FLASHER="$ROOT_DIR/tools/flash-rgslide.sh"
 if [ "$RUN_ALL" -eq 1 ]; then
     echo "[build-release] running pack-boot.sh + build-rootfs.sh ($DISTRO)..."
     "$ROOT_DIR/mainline/scripts/pack-boot.sh" "$BOOT_IMG"
-    DEVICE="$DEVICE" WITH_DROIDLOOM="$WITH_DROIDLOOM" \
+    DEVICE="$DEVICE" WITH_DROIDLOOM="$WITH_DROIDLOOM" WITH_DROIDLOOM_GAPPS="$WITH_DROIDLOOM_GAPPS" \
         "$ROOT_DIR/mainline/scripts/build-rootfs.sh" "$DISTRO" "$ROOTFS_IMG"
 fi
 
