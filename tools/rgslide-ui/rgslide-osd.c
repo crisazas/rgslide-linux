@@ -54,7 +54,7 @@
 #define OSD_W 480
 #define OSD_H 74
 #define HUD_COMPACT_W 340
-#define HUD_FULL_W 556
+#define HUD_FULL_W 576
 #define HUD_H 42
 #define HUD_TICK_MS 1000
 #define OSD_HIDE_MS 1700
@@ -525,7 +525,7 @@ static void show_osd(void)
 	/* Dock cleanly on the free left half whenever rgslide-panel is open so
 	 * notifications NEVER overlap the right-side Quick Access drawer. */
 	int want_left = (access(PANEL_OPEN_MARKER, F_OK) == 0);
-	int want_top = (want_left && g_hud_mode != HUD_OFF) ? 68 : 24;
+	int want_top = (g_hud_mode != HUD_OFF) ? 68 : 24;
 	if (g_visible && (want_left != g_left_dock || want_top != g_osd_top_margin))
 		hide_osd();
 
@@ -772,14 +772,29 @@ static void read_battery_metrics(int *cap_out, int *mw_out, int *chg_out)
 	}
 }
 
+static int read_ram_used_mb(void)
+{
+	FILE *f = fopen("/proc/meminfo", "r");
+	if (!f) return -1;
+	unsigned long long total = 0, avail = 0;
+	char line[128];
+	while (fgets(line, sizeof line, f)) {
+		if (!strncmp(line, "MemTotal:", 9)) sscanf(line + 9, "%llu", &total);
+		else if (!strncmp(line, "MemAvailable:", 13)) sscanf(line + 13, "%llu", &avail);
+	}
+	fclose(f);
+	if (total == 0 || avail > total) return -1;
+	return (int)((total - avail) / 1024ULL);
+}
+
 static void draw_hud(void)
 {
 	if (!g_hud_pixels || g_hud_w <= 0) return;
 	sample_cpu_pct();
 	int soc_c = read_thermal_c("big7-thmzone");
 	if (soc_c < 0) soc_c = read_thermal_c("soc-thmzone");
-	int gpu_c = read_thermal_c("gpu-thmzone");
 	int cpu_mhz = read_max_cpu_mhz();
+	int ram_mb = read_ram_used_mb();
 	int bat_cap = -1, bat_mw = 0, bat_chg = 0;
 	read_battery_metrics(&bat_cap, &bat_mw, &bat_chg);
 
@@ -819,32 +834,37 @@ static void draw_hud(void)
 		snprintf(seg, sizeof seg, "%d%%", bat_cap >= 0 ? bat_cap : 0);
 		draw_text_clipped(x, 27, 18.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
 	} else {
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "CPU", ar, ag, ab);
-		x += 40;
-		snprintf(seg, sizeof seg, "%2d%% %.1fG", g_cpu_pct, (double)cpu_mhz / 1000.0);
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
-		x += 104;
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, "CPU", ar, ag, ab);
+		x += 38;
+		snprintf(seg, sizeof seg, "%2d%% %.1fGHz", g_cpu_pct, (double)cpu_mhz / 1000.0);
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+		x += 120;
 
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "SOC", ar, ag, ab);
-		x += 40;
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, "SOC", ar, ag, ab);
+		x += 38;
 		snprintf(seg, sizeof seg, "%dC", soc_c >= 0 ? soc_c : 0);
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, temp_r, temp_g, temp_b);
-		x += 48;
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, seg, temp_r, temp_g, temp_b);
+		x += 46;
 
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "GPU", ar, ag, ab);
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, "RAM", ar, ag, ab);
 		x += 42;
-		snprintf(seg, sizeof seg, "%dC", gpu_c >= 0 ? gpu_c : 0);
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
-		x += 48;
+		if (ram_mb >= 1024)
+			snprintf(seg, sizeof seg, "%.1fG", (double)ram_mb / 1024.0);
+		else if (ram_mb >= 0)
+			snprintf(seg, sizeof seg, "%dM", ram_mb);
+		else
+			snprintf(seg, sizeof seg, "?");
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+		x += 62;
 
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, "BAT", ar, ag, ab);
-		x += 40;
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, "BAT", ar, ag, ab);
+		x += 38;
 		if (bat_mw > 0)
 			snprintf(seg, sizeof seg, "%d%% %c%.1fW", bat_cap >= 0 ? bat_cap : 0,
 				 bat_chg ? '+' : '-', (double)bat_mw / 1000.0);
 		else
 			snprintf(seg, sizeof seg, "%d%%", bat_cap >= 0 ? bat_cap : 0);
-		draw_text_clipped(x, 27, 17.0f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
+		draw_text_clipped(x, 27, 16.5f, g_hud_w - 10, seg, tr_c, tg_c, tb_c);
 	}
 }
 
