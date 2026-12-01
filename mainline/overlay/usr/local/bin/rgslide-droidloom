@@ -508,7 +508,7 @@ EOF
 launch_package_with_retry() {
     local pkg="$1"
     shift
-    local attempt
+    local attempt crash_hits=0
     # Right after cold boot, Android takes 2-8s to finish unlocking User 0 CE
     # storage and indexing non-Direct-Boot apps (error -92 / no launcher activity).
     for attempt in $(seq 1 25); do
@@ -517,6 +517,13 @@ launch_package_with_retry() {
         fi
         if droidloomctl launch "$pkg" "$@" >/tmp/rgslide-droidloom-launch.log 2>&1; then
             return 0
+        fi
+        if grep -q 'Task publication failed' /tmp/rgslide-droidloom-launch.log 2>/dev/null; then
+            crash_hits=$((crash_hits + 1))
+            if [ "$crash_hits" -ge 2 ]; then
+                log "${pkg} crashed before opening a window (Task publication failed)"
+                return 3
+            fi
         fi
         if [ "$attempt" -eq 2 ]; then
             update_splash "Waiting for Android apps to unlock..."
@@ -584,6 +591,10 @@ cmd_launch() {
     if [ "$lrc" -eq 2 ]; then
         buzz 1 80
         return 0
+    elif [ "$lrc" -eq 3 ]; then
+        buzz 2 70
+        show_notice "Android 17 (Droidloom)" "${pkg} crashed on startup inside Android.\nSee: droidloomctl crashes ${pkg}" 3.5
+        return 1
     elif [ "$lrc" -ne 0 ]; then
         show_notice "Android 17 (Droidloom)" "Could not launch ${pkg}.\nReturning to ES-DE..." 3.5
         return 1
