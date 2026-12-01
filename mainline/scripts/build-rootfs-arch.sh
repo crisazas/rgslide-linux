@@ -582,6 +582,15 @@ EOF
         sudo chmod 0755 "$HDIR/ROMs/android/Material Files.sh"
     fi
 
+    if [ "$WITH_DROIDLOOM_GAPPS" = "1" ]; then
+        sudo tee "$HDIR/ROMs/android/Play Store.sh" >/dev/null <<'EOF'
+#!/bin/sh
+# RGSLIDE-DROIDLOOM-AUTO
+exec /usr/local/bin/rgslide-droidloom launch com.android.vending --component com.android.vending/com.android.vending.AssetBrowserActivity
+EOF
+        sudo chmod 0755 "$HDIR/ROMs/android/Play Store.sh"
+    fi
+
     sudo install -d "$HDIR/Downloads"
     sudo chmod 2775 "$HDIR/ROMs" "$HDIR/Downloads"
     sudo chown -R 1000:1000 \

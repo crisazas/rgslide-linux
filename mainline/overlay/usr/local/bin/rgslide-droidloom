@@ -609,11 +609,19 @@ cmd_launch() {
     done
 }
 
+trigger_esde_rescan() {
+    mkdir -p /run/rgslide 2>/dev/null || true
+    touch /run/rgslide/esde-rescan 2>/dev/null || true
+    (sleep 0.6; pkill -TERM -x es-de 2>/dev/null || true) >/dev/null 2>&1 &
+}
+
 cmd_sync() {
     local boot=0
     if [ "${1:-}" = "--boot" ]; then
         boot=1
     fi
+    local before_list after_list
+    before_list="$(ls -1 "${ANDROID_DIR}"/*.sh 2>/dev/null | sort || true)"
     SYNC_COUNT=0
     if [ "$boot" -eq 1 ]; then
         trap cleanup_session EXIT INT TERM
@@ -628,10 +636,14 @@ cmd_sync() {
         update_splash "Refreshing ES-DE Android shortcuts..."
         sync_shortcuts_from_desktop_and_ctl
         buzz 1 70
-        show_notice "Sync Android Apps" "Synced ${SYNC_COUNT} user Android app(s) + built-in tools.\nRe-enter Android in ES-DE (or restart ES-DE) to see new apps." 3.0
+        show_notice "Sync Android Apps" "Synced ${SYNC_COUNT} user Android app(s) + built-in tools.\nRefreshing ES-DE..." 2.0
     else
         sync_shortcuts_from_desktop_and_ctl
         buzz 1 60
+    fi
+    after_list="$(ls -1 "${ANDROID_DIR}"/*.sh 2>/dev/null | sort || true)"
+    if [ "$before_list" != "$after_list" ]; then
+        trigger_esde_rescan
     fi
 }
 
@@ -682,6 +694,9 @@ cmd_install_apks() {
     update_splash "Updating ES-DE Android shortcuts..."
     SYNC_COUNT=0
     sync_shortcuts_from_desktop_and_ctl
+    if [ "$ok" -gt 0 ]; then
+        trigger_esde_rescan
+    fi
     if [ "$fail" -eq 0 ]; then
         buzz 1 100
         show_notice "Install APKs" "Installed ${ok} APK(s) successfully!\nArchived to apks/installed/ and synced ${SYNC_COUNT} app(s) to ES-DE." 3.5

@@ -329,6 +329,7 @@ class ComboTracker:
 def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 
     (panel_combo, panel_ms), (exit_combo, exit_ms) = load_conf()
     trackers = [
