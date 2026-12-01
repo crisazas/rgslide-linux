@@ -6,6 +6,7 @@
 #      rgslide-ctl brightness [get|set N|up|down]    rgslide-ctl volume [get|set N|up|down]
 #      rgslide-ctl fan [get|status|mode auto|off|max|N]
 #      rgslide-ctl display [get|set 60|90|120|auto] (live Wayland/DRM refresh rate)
+#      rgslide-ctl theme [get|set blue|matrix|green|red|purple|amber|cyan|mono]
 #      rgslide-ctl screenshot                       (Wayland PNG screenshot via grim)
 #      rgslide-ctl net | time [sync|adjust +-MIN|tz ZONA|get|zone] | reboot | poweroff
 #      rgslide-ctl lang [show|get|set auto|es|en|apply [DIR]]   (idioma es/en; apply = gamelist.xml traducido de ~/roms/settings; ver docs/agent-lang.md)
@@ -20,6 +21,7 @@ STATE=/var/lib/rgslide
 TAB=$(printf '\t')
 PS=/sys/class/power_supply/battery; [ -d "$PS" ] || PS=/sys/class/power_supply/sc27xx-fgu
 DISPCONF=/etc/default/rgslide-display
+THEMECONF=/etc/default/rgslide-theme
 
 die() { tt "$*" >&2; echo >&2; exit 1; }
 dief() { tf "$@" >&2; echo >&2; exit 1; }
@@ -404,6 +406,25 @@ cmd_display() {
 	esac
 }
 
+# ---------- tema de interfaz ----------
+theme_get() {
+	v=$(sed -n 's/^THEME=//p' "$THEMECONF" 2>/dev/null | tail -n 1 | tr -d "\"' ")
+	case "$v" in blue|matrix|green|red|purple|amber|cyan|mono) echo "$v";; *) echo blue;; esac
+}
+cmd_theme() {
+	case "${1:-get}" in
+	get) theme_get;;
+	set)
+		case "$2" in blue|matrix|green|red|purple|amber|cyan|mono) ;; *) die "theme set blue|matrix|green|red|purple|amber|cyan|mono";; esac
+		if [ "$DRY" = 1 ]; then echo "[dry-run] THEME=$2 en $THEMECONF"; return 0; fi
+		printf '# RG Slide panel/OSD color theme\nTHEME=%s\n' "$2" | sudo -n tee "$THEMECONF" >/dev/null || dief "no pude escribir %s" "$THEMECONF"
+		osd_send "theme $2"
+		sayf "Tema: %s" "$(tt "$2")"
+		;;
+	*) die "theme [get|set blue|matrix|green|red|purple|amber|cyan|mono]";;
+	esac
+}
+
 # ---------- captura de pantalla ----------
 cmd_screenshot() {
 	if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ]; then
@@ -600,6 +621,7 @@ volume) cmd_volume "$@";;
 fan) cmd_fan "$@";;
 perf) cmd_perf "$@";;
 display) cmd_display "$@";;
+theme) cmd_theme "$@";;
 screenshot) cmd_screenshot "$@";;
 net) cmd_net;;
 lang) cmd_lang "$@";;

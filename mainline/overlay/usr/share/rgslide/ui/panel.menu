@@ -8,6 +8,7 @@ choice|Rendimiento|rgslide-ctl perf get|rgslide-ctl perf set %s|powersave,balanc
 choice|Ventilador|rgslide-ctl fan get|rgslide-ctl fan mode %s|auto,off,silent,low,medium,high,turbo,max
 choice|Bluetooth|rgslide-ctl bt get|rgslide-ctl bt power %s|off,on
 choice|Puerto USB-C|rgslide-ctl usb get|rgslide-ctl usb set %s|device,host
+choice|Tema|rgslide-ctl theme get|rgslide-ctl theme set %s|blue,matrix,green,red,purple,amber,cyan,mono
 run|Captura de pantalla|rgslide-ctl screenshot
 list|Wifi: buscar redes y conectar|rgslide-ctl wifi list|rgslide-ctl wifi connect %s %p
 list|Wifi: olvidar una red guardada|rgslide-ctl wifi saved|rgslide-ctl wifi forget %s

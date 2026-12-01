@@ -46,10 +46,12 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include "lang.h"
+#include "theme.h"
 
 #define OSD_SOCK "/run/rgslide/osd.sock"
-#define OSD_W 420
-#define OSD_H 64
+#define PANEL_OPEN_MARKER "/run/rgslide/panel.open"
+#define OSD_W 480
+#define OSD_H 74
 #define OSD_HIDE_MS 1700
 #define OSD_ALERT_MS 3200
 #define BAT_POLL_MS 30000
@@ -61,6 +63,7 @@ struct zwlr_layer_surface_v1;
 enum {
 	ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY = 3,
 	ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP = 1,
+	ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT = 4,
 };
 
 struct zwlr_layer_surface_v1_listener {
@@ -186,6 +189,7 @@ static uint32_t *g_pixels;
 static size_t g_buf_size;
 static int g_configured;
 static int g_visible;
+static int g_left_dock;
 
 static unsigned char *g_font_data;
 static stbtt_fontinfo g_font;
@@ -194,6 +198,7 @@ static int g_has_font;
 static char g_kind[16] = "vol";
 static char g_text[96] = "";
 static int g_pct = -1;
+static const RgTheme *g_th = &RG_THEMES[0];
 
 static int g_bat_warned_15 = 0;
 static int g_bat_warned_5 = 0;
@@ -339,14 +344,15 @@ static void draw_text_clipped(int x, int baseline_y, float px, int max_x, const 
 
 static void badge_style(const char *kind, const char **tag, uint8_t *r, uint8_t *g, uint8_t *b)
 {
-	if (!strcmp(kind, "hz"))        { *tag = "HZ";   *r = 72;  *g = 210; *b = 255; }
-	else if (!strcmp(kind, "perf")) { *tag = "PERF"; *r = 255; *g = 172; *b = 64;  }
-	else if (!strcmp(kind, "fan"))  { *tag = "FAN";  *r = 76;  *g = 224; *b = 186; }
-	else if (!strcmp(kind, "bt"))   { *tag = "BT";   *r = 96;  *g = 164; *b = 255; }
-	else if (!strcmp(kind, "usb"))  { *tag = "USB";  *r = 188; *g = 136; *b = 255; }
-	else if (!strcmp(kind, "shot")) { *tag = "SHOT"; *r = 104; *g = 232; *b = 148; }
-	else if (!strcmp(kind, "bat"))  { *tag = "BAT";  *r = 255; *g = 96;  *b = 96;  }
-	else                            { *tag = NULL;   *r = 140; *g = 192; *b = 255; }
+	if (!strcmp(kind, "hz"))         { *tag = "HZ";    *r = 72;  *g = 210; *b = 255; }
+	else if (!strcmp(kind, "perf"))  { *tag = "PERF";  *r = 255; *g = 172; *b = 64;  }
+	else if (!strcmp(kind, "fan"))   { *tag = "FAN";   *r = 76;  *g = 224; *b = 186; }
+	else if (!strcmp(kind, "bt"))    { *tag = "BT";    *r = 96;  *g = 164; *b = 255; }
+	else if (!strcmp(kind, "usb"))   { *tag = "USB";   *r = 188; *g = 136; *b = 255; }
+	else if (!strcmp(kind, "shot"))  { *tag = "SHOT";  *r = 104; *g = 232; *b = 148; }
+	else if (!strcmp(kind, "bat"))   { *tag = "BAT";   *r = 255; *g = 96;  *b = 96;  }
+	else if (!strcmp(kind, "theme")) { *tag = "THEME"; *r = g_th->accent.r; *g = g_th->accent.g; *b = g_th->accent.b; }
+	else                             { *tag = NULL;    *r = g_th->accent.r; *g = g_th->accent.g; *b = g_th->accent.b; }
 }
 
 static void draw_osd(void)
@@ -354,18 +360,23 @@ static void draw_osd(void)
 	if (!g_pixels) return;
 	memset(g_pixels, 0, g_buf_size);
 
-	uint8_t br = 56, bg = 88, bb = 140;
+	uint8_t br = g_th->border.r, bg = g_th->border.g, bb = g_th->border.b;
 	const char *tag = NULL;
-	uint8_t ar = 140, ag = 192, ab = 255;
+	uint8_t ar = g_th->accent.r, ag = g_th->accent.g, ab = g_th->accent.b;
 	if (g_pct < 0) {
 		badge_style(g_kind, &tag, &ar, &ag, &ab);
-		if (!strcmp(g_kind, "bat")) { br = 190; bg = 64; bb = 64; }
-		else if (tag) { br = (uint8_t)(ar / 2 + 24); bg = (uint8_t)(ag / 2 + 24); bb = (uint8_t)(ab / 2 + 24); }
+		if (!strcmp(g_kind, "bat")) { br = 210; bg = 68; bb = 68; }
+		else if (tag && strcmp(g_kind, "theme") != 0) {
+			br = (uint8_t)(ar / 2 + 24);
+			bg = (uint8_t)(ag / 2 + 24);
+			bb = (uint8_t)(ab / 2 + 24);
+		}
 	}
 
-	/* Outer border + translucent dark glass pill */
-	fill_rrect(0, 0, OSD_W, OSD_H, 18, 224, br, bg, bb);
-	fill_rrect(2, 2, OSD_W - 4, OSD_H - 4, 16, 236, 15, 20, 32);
+	/* Outer border + translucent themed glass pill */
+	fill_rrect(0, 0, OSD_W, OSD_H, 20, 232, br, bg, bb);
+	fill_rrect(2, 2, OSD_W - 4, OSD_H - 4, 18, 240,
+		   g_th->modal_bg.r, g_th->modal_bg.g, g_th->modal_bg.b);
 
 	if (g_pct >= 0) {
 		int pct = g_pct < 0 ? 0 : (g_pct > 100 ? 100 : g_pct);
@@ -373,50 +384,55 @@ static void draw_osd(void)
 		int is_mute = (!is_bri && pct == 0);
 		const char *ltag = is_bri ? "BRI" : (is_mute ? "MUTE" : "VOL");
 
-		draw_text_clipped(20, 40, 21.0f, 92, ltag,
-				  is_mute ? 245 : (is_bri ? 255 : 170),
-				  is_mute ? 110 : (is_bri ? 210 : 215),
-				  is_mute ? 110 : (is_bri ? 90 : 255));
+		draw_text_clipped(22, 46, 25.0f, 108, ltag,
+				  is_mute ? 250 : (is_bri ? 255 : g_th->accent.r),
+				  is_mute ? 112 : (is_bri ? 214 : g_th->accent.g),
+				  is_mute ? 112 : (is_bri ? 92  : g_th->accent.b));
 
-		int bx = 92, by = 24, bw = 244, bh = 16;
-		fill_rrect(bx, by, bw, bh, 8, 255, 42, 54, 78);
+		int bx = 112, by = 27, bw = 270, bh = 20;
+		fill_rrect(bx, by, bw, bh, 10, 255,
+			   g_th->track_bg.r + 18, g_th->track_bg.g + 22, g_th->track_bg.b + 28);
 		int fw = (bw * pct) / 100;
 		if (fw > 0) {
-			if (fw < 14) fw = 14;
+			if (fw < 18) fw = 18;
 			if (fw > bw) fw = bw;
 			if (is_bri)
-				fill_rrect(bx, by, fw, bh, 8, 255, 250, 195, 70);
+				fill_rrect(bx, by, fw, bh, 10, 255, 250, 198, 74);
 			else
-				fill_rrect(bx, by, fw, bh, 8, 255, 65, 165, 255);
+				fill_rrect(bx, by, fw, bh, 10, 255,
+					   g_th->accent.r, g_th->accent.g, g_th->accent.b);
 		}
 
 		char pbuf[16];
 		snprintf(pbuf, sizeof pbuf, "%3d%%", pct);
-		draw_text_clipped(346, 40, 21.0f, OSD_W - 14, pbuf, 238, 242, 248);
+		draw_text_clipped(394, 46, 25.0f, OSD_W - 16, pbuf,
+				  g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	} else if (tag) {
 		/* Accent badge on the left + crisp label text */
-		int bw = (int)measure_text(18.0f, tag) + 26;
-		if (bw < 64) bw = 64;
-		if (bw > 96) bw = 96;
-		fill_rrect(16, 15, bw, 34, 10, 56, ar, ag, ab);
-		float tw = measure_text(18.0f, tag);
-		int tx = 16 + (bw - (int)tw) / 2;
-		draw_text_clipped(tx, 38, 18.0f, 16 + bw - 4, tag, ar, ag, ab);
+		int bw = (int)measure_text(21.0f, tag) + 30;
+		if (bw < 76) bw = 76;
+		if (bw > 118) bw = 118;
+		fill_rrect(18, 17, bw, 40, 12, 62, ar, ag, ab);
+		float tw = measure_text(21.0f, tag);
+		int tx = 18 + (bw - (int)tw) / 2;
+		draw_text_clipped(tx, 44, 21.0f, 18 + bw - 4, tag, ar, ag, ab);
 
-		int lx = 16 + bw + 16;
-		float fsz = 21.0f;
+		int lx = 18 + bw + 18;
+		float fsz = 25.0f;
 		if (measure_text(fsz, g_text) > (float)(OSD_W - lx - 18))
-			fsz = 18.0f;
-		draw_text_clipped(lx, 40, fsz, OSD_W - 16, g_text, 240, 244, 252);
+			fsz = 21.0f;
+		draw_text_clipped(lx, 46, fsz, OSD_W - 16, g_text,
+				  g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	} else {
-		float fsz = 21.0f;
+		float fsz = 25.0f;
 		float tw = measure_text(fsz, g_text);
-		if (tw > (float)(OSD_W - 40)) {
-			fsz = 18.0f;
+		if (tw > (float)(OSD_W - 44)) {
+			fsz = 21.0f;
 			tw = measure_text(fsz, g_text);
 		}
-		int tx = (tw < (float)(OSD_W - 40)) ? (OSD_W - (int)tw) / 2 : 20;
-		draw_text_clipped(tx, 40, fsz, OSD_W - 18, g_text, 240, 244, 252);
+		int tx = (tw < (float)(OSD_W - 44)) ? (OSD_W - (int)tw) / 2 : 22;
+		draw_text_clipped(tx, 46, fsz, OSD_W - 18, g_text,
+				  g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	}
 }
 
@@ -477,6 +493,12 @@ static void show_osd(void)
 	if (!g_comp || !g_shm || !g_layer_shell) return;
 	if (create_shm_buffer() < 0) return;
 
+	/* Dock cleanly on the free left half whenever rgslide-panel is open so
+	 * notifications NEVER overlap the right-side Quick Access drawer. */
+	int want_left = (access(PANEL_OPEN_MARKER, F_OK) == 0);
+	if (g_visible && want_left != g_left_dock)
+		hide_osd();
+
 	if (!g_visible) {
 		g_surf = wl_compositor_create_surface(g_comp);
 		if (!g_surf) return;
@@ -490,13 +512,20 @@ static void show_osd(void)
 			g_layer_shell, g_surf, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "rgslide-osd");
 		if (!g_lsurf) { wl_surface_destroy(g_surf); g_surf = NULL; return; }
 		zwlr_layer_surface_v1_set_size(g_lsurf, OSD_W, OSD_H);
-		zwlr_layer_surface_v1_set_anchor(g_lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+		if (want_left) {
+			zwlr_layer_surface_v1_set_anchor(
+				g_lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+			zwlr_layer_surface_v1_set_margin(g_lsurf, 24, 0, 0, 60);
+		} else {
+			zwlr_layer_surface_v1_set_anchor(g_lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+			zwlr_layer_surface_v1_set_margin(g_lsurf, 24, 0, 0, 0);
+		}
 		zwlr_layer_surface_v1_set_exclusive_zone(g_lsurf, 0);
-		zwlr_layer_surface_v1_set_margin(g_lsurf, 22, 0, 0, 0);
 		zwlr_layer_surface_v1_set_keyboard_interactivity(g_lsurf, 0);
 		zwlr_layer_surface_v1_add_listener(g_lsurf, &g_lsurf_listener, NULL);
 		wl_surface_commit(g_surf);
 		g_visible = 1;
+		g_left_dock = want_left;
 		g_configured = 0;
 		wl_display_flush(g_dpy);
 	} else if (g_configured && g_surf && g_buf) {
@@ -615,6 +644,7 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 
 	lang_init();
+	g_th = rg_theme_load();
 	load_font();
 
 	g_dpy = wl_display_connect(NULL);
@@ -703,6 +733,13 @@ int main(int argc, char **argv)
 				if (!strcmp(kind, "vol") || !strcmp(kind, "bri")) {
 					snprintf(g_kind, sizeof g_kind, "%.15s", kind);
 					g_pct = atoi(arg);
+					updated = 1;
+					dur = OSD_HIDE_MS;
+				} else if (!strcmp(kind, "theme")) {
+					g_th = rg_theme_find(arg);
+					strcpy(g_kind, "theme");
+					g_pct = -1;
+					snprintf(g_text, sizeof g_text, "%.95s", tr(arg));
 					updated = 1;
 					dur = OSD_HIDE_MS;
 				} else if (!strcmp(kind, "hz") || !strcmp(kind, "perf") ||

@@ -40,14 +40,17 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include "lang.h"
+#include "theme.h"
 
-/* Screen & layout geometry (RG Slide native 1280x960) */
+#define PANEL_OPEN_MARKER "/run/rgslide/panel.open"
+
+/* Screen & layout geometry (RG Slide native 1280x960 @ 4.7" ~340 PPI) */
 #define SCR_W 1280
 #define SCR_H 960
-#define DRAWER_W 560
+#define DRAWER_W 680
 #define DRAWER_X (SCR_W - DRAWER_W)
-#define MODAL_W 920
-#define MODAL_H 780
+#define MODAL_W 1040
+#define MODAL_H 820
 #define MODAL_X ((SCR_W - MODAL_W) / 2)
 #define MODAL_Y ((SCR_H - MODAL_H) / 2)
 
@@ -369,6 +372,7 @@ static const char *OSKACT[4] = { "ESPACIO", "BORRAR", "CAPA", "ACEPTAR" };
 
 static int g_dirty = 1;
 static int g_pending_screenshot = 0;
+static const RgTheme *g_th = &RG_THEMES[0];
 
 static void setmsg(const char *s)
 {
@@ -812,27 +816,27 @@ static void draw_text_clip(int x, int baseline_y, int px, int bold, int max_x, c
 	}
 }
 
-/* ---- Layout constants for drawer ---- */
-#define HEADER_H 74
-#define STATUS_H 126
-#define FOOTER_H 52
+/* ---- Layout constants for drawer (sized for 4.7" 1280x960 readability) ---- */
+#define HEADER_H 88
+#define STATUS_H 144
+#define FOOTER_H 58
 #define LIST_Y (HEADER_H + STATUS_H)
 #define LIST_H (SCR_H - LIST_Y - FOOTER_H)
-#define ROW_H 64
+#define ROW_H 82
 #define VISIBLE_ROWS (LIST_H / ROW_H)
 
 /* ---- Drawing Views ---- */
 static void draw_status_card(void)
 {
-	int cx = DRAWER_X + 20, cy = HEADER_H + 8, cw = DRAWER_W - 40, ch = STATUS_H - 16;
-	fill_rrect(cx, cy, cw, ch, 12, 210, 22, 30, 46);
-	fill_rect(cx + 12, cy, cw - 24, 1, 90, 96, 150, 230);
+	int cx = DRAWER_X + 20, cy = HEADER_H + 10, cw = DRAWER_W - 40, ch = STATUS_H - 20;
+	fill_rrect(cx, cy, cw, ch, 14, 215, g_th->card_bg.r, g_th->card_bg.g, g_th->card_bg.b);
+	fill_rect(cx + 14, cy, cw - 28, 2, 110, g_th->border.r, g_th->border.g, g_th->border.b);
 	const char *s = (stat_text && *stat_text)
 		? stat_text
 		: ((jstat.active && jstat.len > 0) ? jstat.buf : tr("Leyendo estado..."));
-	int y = cy + 21;
+	int y = cy + 28;
 	int line_no = 0;
-	for (const char *p = s; *p && line_no < 5; ) {
+	for (const char *p = s; *p && line_no < 4; ) {
 		const char *e = strchr(p, '\n');
 		size_t l = e ? (size_t)(e - p) : strlen(p);
 		if (l > 0) {
@@ -840,8 +844,9 @@ static void draw_status_card(void)
 			if (l >= sizeof ln) l = sizeof ln - 1;
 			memcpy(ln, p, l);
 			ln[l] = '\0';
-			draw_text_clip(cx + 14, y, 14, 0, cx + cw - 12, ln, 186, 202, 226);
-			y += 20;
+			draw_text_clip(cx + 16, y, 20, 0, cx + cw - 14, ln,
+				       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
+			y += 28;
 			line_no++;
 		}
 		if (!e) break;
@@ -852,23 +857,29 @@ static void draw_status_card(void)
 static void draw_menu(void)
 {
 	/* Subtle scrim over the left side so the game stays clearly visible */
-	set_rect_flat(0, 0, DRAWER_X, g_sh, 88, 6, 10, 18);
+	set_rect_flat(0, 0, DRAWER_X, g_sh, 84, 5, 8, 14);
 	/* Frosted dark-glass SteamOS-style right drawer */
-	set_rect_flat(DRAWER_X, 0, DRAWER_W, g_sh, 234, 14, 19, 31);
+	set_rect_flat(DRAWER_X, 0, DRAWER_W, g_sh, 238,
+		      g_th->drawer_bg.r, g_th->drawer_bg.g, g_th->drawer_bg.b);
 	/* Crisp left glowing border */
-	set_rect_flat(DRAWER_X, 0, 2, g_sh, 210, 74, 134, 224);
+	set_rect_flat(DRAWER_X, 0, 3, g_sh, 230,
+		      g_th->border.r, g_th->border.g, g_th->border.b);
 
 	/* Header bar */
-	fill_rect(DRAWER_X + 2, 0, DRAWER_W - 2, HEADER_H, 160, 20, 28, 46);
-	fill_rect(DRAWER_X + 20, HEADER_H - 1, DRAWER_W - 40, 1, 90, 90, 125, 180);
-	draw_text_clip(DRAWER_X + 24, 48, 25, 1, DRAWER_X + DRAWER_W - 108, mtitle, 240, 246, 255);
+	fill_rect(DRAWER_X + 3, 0, DRAWER_W - 3, HEADER_H, 175,
+		  g_th->header_bg.r, g_th->header_bg.g, g_th->header_bg.b);
+	fill_rect(DRAWER_X + 20, HEADER_H - 1, DRAWER_W - 40, 1, 95,
+		  g_th->border.r, g_th->border.g, g_th->border.b);
+	draw_text_clip(DRAWER_X + 26, 57, 32, 1, DRAWER_X + DRAWER_W - 122, mtitle,
+		       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 
 	/* Close pill (top-right, touch-friendly) */
-	fill_rrect(DRAWER_X + DRAWER_W - 92, 20, 72, 36, 10, 180, 44, 58, 86);
+	fill_rrect(DRAWER_X + DRAWER_W - 106, 22, 84, 44, 12, 205,
+		   g_th->pill_bg.r, g_th->pill_bg.g, g_th->pill_bg.b);
 	const char *cl = "B";
-	float clw = measure_text(17, 1, cl);
-	draw_text_clip(DRAWER_X + DRAWER_W - 92 + (72 - (int)clw) / 2, 44, 17, 1,
-		       DRAWER_X + DRAWER_W - 20, cl, 215, 226, 244);
+	float clw = measure_text(22, 1, cl);
+	draw_text_clip(DRAWER_X + DRAWER_W - 106 + (84 - (int)clw) / 2, 52, 22, 1,
+		       DRAWER_X + DRAWER_W - 22, cl, g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 
 	draw_status_card();
 
@@ -880,105 +891,127 @@ static void draw_menu(void)
 	for (int i = 0; i < VISIBLE_ROWS && mscroll + i < nitems; i++) {
 		int idx = mscroll + i;
 		Item *it = &items[idx];
-		int ry = LIST_Y + i * ROW_H + 4;
+		int ry = LIST_Y + i * ROW_H + 5;
 		int rx = DRAWER_X + 18;
-		int rw = DRAWER_W - 36;
-		int rh = ROW_H - 8;
+		int rw = DRAWER_W - 38;
+		int rh = ROW_H - 10;
 		int is_sel = (idx == sel);
 
 		if (is_sel) {
-			fill_rrect(rx, ry, rw, rh, 12, 245, 38, 92, 178);
-			fill_rrect(rx, ry + 8, 5, rh - 16, 2, 255, 118, 206, 255);
+			fill_rrect(rx, ry, rw, rh, 14, 245,
+				   g_th->sel_bg.r, g_th->sel_bg.g, g_th->sel_bg.b);
+			fill_rrect(rx, ry + 10, 6, rh - 20, 3, 255,
+				   g_th->accent.r, g_th->accent.g, g_th->accent.b);
 		} else {
-			fill_rrect(rx, ry, rw, rh, 12, 165, 22, 30, 46);
+			fill_rrect(rx, ry, rw, rh, 14, 175,
+				   g_th->card_bg.r, g_th->card_bg.g, g_th->card_bg.b);
 		}
 
-		uint8_t tr_c = is_sel ? 255 : 226;
-		uint8_t tg_c = is_sel ? 255 : 234;
-		uint8_t tb_c = is_sel ? 255 : 246;
+		uint8_t tr_c = is_sel ? 255 : g_th->text_hi.r;
+		uint8_t tg_c = is_sel ? 255 : g_th->text_hi.g;
+		uint8_t tb_c = is_sel ? 255 : g_th->text_hi.b;
 
 		if (it->type == T_SLIDER) {
-			draw_text_clip(rx + 18, ry + 35, 19, is_sel ? 1 : 0, rx + 186, it->label, tr_c, tg_c, tb_c);
-			int bx = rx + 196, by = ry + 20, bw = 228, bh = 16;
-			fill_rrect(bx, by, bw, bh, 8, 240, 14, 20, 34);
+			draw_text_clip(rx + 22, ry + 45, 25, is_sel ? 1 : 0, rx + 216, it->label, tr_c, tg_c, tb_c);
+			int bx = rx + 226, by = ry + 25, bw = 294, bh = 22;
+			fill_rrect(bx, by, bw, bh, 11, 245,
+				   g_th->track_bg.r, g_th->track_bg.g, g_th->track_bg.b);
 			if (it->loaded) {
 				int span = it->maxv - it->minv;
 				int fw = span > 0 ? (bw * (it->val - it->minv)) / span : 0;
-				if (fw > 0 && fw < 14) fw = 14;
+				if (fw > 0 && fw < 18) fw = 18;
 				if (fw > bw) fw = bw;
-				if (fw > 0)
-					fill_rrect(bx, by, fw, bh, 8, 255, is_sel ? 110 : 72, is_sel ? 204 : 168, 255);
+				if (fw > 0) {
+					RgColor fc = is_sel ? g_th->accent : g_th->accent_soft;
+					fill_rrect(bx, by, fw, bh, 11, 255, fc.r, fc.g, fc.b);
+				}
 				char pb[16];
 				snprintf(pb, sizeof pb, "%3d%%", it->val);
-				draw_text_clip(bx + bw + 14, ry + 35, 18, 1, rx + rw - 10, pb, tr_c, tg_c, tb_c);
+				draw_text_clip(bx + bw + 18, ry + 45, 24, 1, rx + rw - 10, pb, tr_c, tg_c, tb_c);
 			} else {
-				draw_text_clip(bx + bw + 18, ry + 35, 18, 0, rx + rw - 10, "...", 160, 175, 200);
+				draw_text_clip(bx + bw + 20, ry + 45, 24, 0, rx + rw - 10, "...",
+					       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
 			}
 		} else if (it->type == T_CHOICE) {
-			draw_text_clip(rx + 18, ry + 35, 19, is_sel ? 1 : 0, rx + 290, it->label, tr_c, tg_c, tb_c);
+			draw_text_clip(rx + 22, ry + 45, 25, is_sel ? 1 : 0, rx + 365, it->label, tr_c, tg_c, tb_c);
 			char vb[96];
 			if (it->loaded && it->nopt > 0)
 				snprintf(vb, sizeof vb, "< %s >", tr(it->opt[it->cur]));
 			else
 				snprintf(vb, sizeof vb, "...");
-			float vw = measure_text(18, 1, vb);
-			int vx = rx + rw - 18 - (int)vw;
-			if (vx < rx + 294) vx = rx + 294;
-			draw_text_clip(vx, ry + 35, 18, 1, rx + rw - 14, vb,
-				       is_sel ? 255 : 132, is_sel ? 240 : 196, is_sel ? 170 : 255);
+			float vw = measure_text(24, 1, vb);
+			int vx = rx + rw - 20 - (int)vw;
+			if (vx < rx + 370) vx = rx + 370;
+			RgColor vc = is_sel ? (RgColor){ 255, 246, 196 } : g_th->accent;
+			draw_text_clip(vx, ry + 45, 24, 1, rx + rw - 14, vb, vc.r, vc.g, vc.b);
 		} else {
 			int is_danger = (it->type == T_CONFIRM);
-			uint8_t dr = is_danger && !is_sel ? 255 : tr_c;
-			uint8_t dg = is_danger && !is_sel ? 148 : tg_c;
-			uint8_t db = is_danger && !is_sel ? 148 : tb_c;
-			draw_text_clip(rx + 18, ry + 35, 19, is_sel ? 1 : 0, rx + rw - 38, it->label, dr, dg, db);
-			draw_text_clip(rx + rw - 28, ry + 36, 20, 1, rx + rw - 10, ">",
-				       is_sel ? 255 : 135, is_sel ? 255 : 155, is_sel ? 255 : 185);
+			uint8_t dr = is_danger && !is_sel ? g_th->danger.r : tr_c;
+			uint8_t dg = is_danger && !is_sel ? g_th->danger.g : tg_c;
+			uint8_t db = is_danger && !is_sel ? g_th->danger.b : tb_c;
+			draw_text_clip(rx + 22, ry + 45, 25, is_sel ? 1 : 0, rx + rw - 44, it->label, dr, dg, db);
+			draw_text_clip(rx + rw - 34, ry + 46, 26, 1, rx + rw - 12, ">",
+				       is_sel ? 255 : g_th->text_dim.r,
+				       is_sel ? 255 : g_th->text_dim.g,
+				       is_sel ? 255 : g_th->text_dim.b);
 		}
 	}
 
 	/* Scrollbar indicator */
 	if (nitems > VISIBLE_ROWS) {
-		int sx = DRAWER_X + DRAWER_W - 10;
+		int sx = DRAWER_X + DRAWER_W - 11;
 		int sh = (LIST_H * VISIBLE_ROWS) / nitems;
-		if (sh < 28) sh = 28;
+		if (sh < 36) sh = 36;
 		int sy = LIST_Y + (LIST_H - sh) * mscroll / (nitems - VISIBLE_ROWS);
-		fill_rrect(sx, sy, 5, sh, 2, 180, 110, 165, 240);
+		fill_rrect(sx, sy, 6, sh, 3, 190, g_th->accent.r, g_th->accent.g, g_th->accent.b);
 	}
 
 	/* Footer / hint or transient error message */
-	fill_rect(DRAWER_X + 2, g_sh - FOOTER_H, DRAWER_W - 2, FOOTER_H, 210, 11, 15, 25);
-	fill_rect(DRAWER_X + 20, g_sh - FOOTER_H, DRAWER_W - 40, 1, 70, 90, 125, 180);
+	fill_rect(DRAWER_X + 3, g_sh - FOOTER_H, DRAWER_W - 3, FOOTER_H, 220,
+		  g_th->footer_bg.r, g_th->footer_bg.g, g_th->footer_bg.b);
+	fill_rect(DRAWER_X + 20, g_sh - FOOTER_H, DRAWER_W - 40, 1, 80,
+		  g_th->border.r, g_th->border.g, g_th->border.b);
 	if (now_ms() < msg_until && msg_bar[0]) {
-		draw_text_clip(DRAWER_X + 22, g_sh - 20, 16, 1, DRAWER_X + DRAWER_W - 20, msg_bar, 255, 196, 102);
+		draw_text_clip(DRAWER_X + 24, g_sh - 20, 21, 1, DRAWER_X + DRAWER_W - 22, msg_bar, 255, 196, 102);
 	} else {
 		const char *hint = (nitems > 0 && (items[sel].type == T_SLIDER || items[sel].type == T_CHOICE))
 			? tr("Izq/Der: cambiar    B: salir")
 			: tr("A: aceptar    B: salir");
-		draw_text_clip(DRAWER_X + 22, g_sh - 20, 16, 0, DRAWER_X + DRAWER_W - 20, hint, 162, 178, 204);
+		draw_text_clip(DRAWER_X + 24, g_sh - 20, 21, 0, DRAWER_X + DRAWER_W - 22, hint,
+			       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
 	}
 }
 
 static void draw_modal_frame(const char *title, const char *foot)
 {
-	set_rect_flat(0, 0, g_sw, g_sh, 136, 5, 8, 15);
-	fill_rrect(MODAL_X - 2, MODAL_Y - 2, MODAL_W + 4, MODAL_H + 4, 18, 210, 72, 126, 210);
-	fill_rrect(MODAL_X, MODAL_Y, MODAL_W, MODAL_H, 16, 244, 15, 20, 32);
-	fill_rrect(MODAL_X, MODAL_Y, MODAL_W, 68, 16, 230, 22, 31, 50);
-	draw_text_clip(MODAL_X + 26, MODAL_Y + 44, 24, 1, MODAL_X + MODAL_W - 110, title, 242, 246, 255);
+	set_rect_flat(0, 0, g_sw, g_sh, 148, 5, 8, 15);
+	fill_rrect(MODAL_X - 3, MODAL_Y - 3, MODAL_W + 6, MODAL_H + 6, 20, 225,
+		   g_th->border.r, g_th->border.g, g_th->border.b);
+	fill_rrect(MODAL_X, MODAL_Y, MODAL_W, MODAL_H, 18, 246,
+		   g_th->modal_bg.r, g_th->modal_bg.g, g_th->modal_bg.b);
+	fill_rrect(MODAL_X, MODAL_Y, MODAL_W, 80, 18, 235,
+		   g_th->header_bg.r, g_th->header_bg.g, g_th->header_bg.b);
+	draw_text_clip(MODAL_X + 28, MODAL_Y + 52, 30, 1, MODAL_X + MODAL_W - 144, title,
+		       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	/* Back button */
-	fill_rrect(MODAL_X + MODAL_W - 96, MODAL_Y + 16, 76, 36, 10, 190, 44, 58, 86);
-	draw_text_clip(MODAL_X + MODAL_W - 84, MODAL_Y + 40, 16, 1, MODAL_X + MODAL_W - 24, tr("Volver"), 222, 232, 248);
+	fill_rrect(MODAL_X + MODAL_W - 126, MODAL_Y + 18, 104, 44, 12, 205,
+		   g_th->pill_bg.r, g_th->pill_bg.g, g_th->pill_bg.b);
+	const char *bk = tr("Volver");
+	float bkw = measure_text(21, 1, bk);
+	draw_text_clip(MODAL_X + MODAL_W - 126 + (104 - (int)bkw) / 2, MODAL_Y + 48, 21, 1,
+		       MODAL_X + MODAL_W - 24, bk, g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	/* Footer */
-	fill_rect(MODAL_X + 18, MODAL_Y + MODAL_H - 52, MODAL_W - 36, 1, 75, 90, 125, 180);
-	draw_text_clip(MODAL_X + 24, MODAL_Y + MODAL_H - 20, 16, 0, MODAL_X + MODAL_W - 24, foot, 170, 186, 212);
+	fill_rect(MODAL_X + 20, MODAL_Y + MODAL_H - 58, MODAL_W - 40, 1, 85,
+		  g_th->border.r, g_th->border.g, g_th->border.b);
+	draw_text_clip(MODAL_X + 26, MODAL_Y + MODAL_H - 21, 20, 0, MODAL_X + MODAL_W - 26, foot,
+		       g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
 }
 
 static void draw_view(void)
 {
 	draw_modal_frame(vtitle, tr("Arriba/Abajo: desplazar   L/R: pagina   Y: repetir   A/B: volver"));
 	const char *s = (jmain.active && !jmain.len) ? tr("Ejecutando...") : (jmain.active ? jmain.buf : vtext);
-	int x = MODAL_X + 26, y = MODAL_Y + 98, max_y = MODAL_Y + MODAL_H - 64;
+	int x = MODAL_X + 28, y = MODAL_Y + 114, max_y = MODAL_Y + MODAL_H - 70;
 	int line = 0;
 	for (const char *p = s; *p && y < max_y; ) {
 		const char *e = strchr(p, '\n');
@@ -988,8 +1021,9 @@ static void draw_view(void)
 			if (l >= sizeof ln) l = sizeof ln - 1;
 			memcpy(ln, p, l);
 			ln[l] = '\0';
-			draw_text_clip(x, y, 18, 0, MODAL_X + MODAL_W - 26, ln, 224, 232, 244);
-			y += 27;
+			draw_text_clip(x, y, 23, 0, MODAL_X + MODAL_W - 28, ln,
+				       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
+			y += 32;
 		}
 		line++;
 		if (!e) break;
@@ -997,8 +1031,8 @@ static void draw_view(void)
 	}
 	if (jmain.active) {
 		static const char *sp[4] = { "|", "/", "-", "\\" };
-		draw_text_clip(MODAL_X + MODAL_W - 134, MODAL_Y + 44, 22, 1, MODAL_X + MODAL_W - 104,
-			       sp[(now_ms() / 160) & 3], 255, 200, 96);
+		draw_text_clip(MODAL_X + MODAL_W - 166, MODAL_Y + 52, 26, 1, MODAL_X + MODAL_W - 134,
+			       sp[(now_ms() / 160) & 3], g_th->accent.r, g_th->accent.g, g_th->accent.b);
 	}
 }
 
@@ -1006,75 +1040,83 @@ static void draw_pick(void)
 {
 	draw_modal_frame(pick_title, tr("Arriba/Abajo: elegir   A: aceptar   X: buscar de nuevo   B: volver"));
 	if (pl_loading) {
-		draw_text_clip(MODAL_X + 36, MODAL_Y + 130, 22, 1, MODAL_X + MODAL_W - 36, tr("Buscando..."), 255, 204, 102);
+		draw_text_clip(MODAL_X + 38, MODAL_Y + 148, 28, 1, MODAL_X + MODAL_W - 38,
+			       tr("Buscando..."), g_th->accent.r, g_th->accent.g, g_th->accent.b);
 		return;
 	}
 	if (!npicks) {
-		draw_text_clip(MODAL_X + 36, MODAL_Y + 130, 22, 0, MODAL_X + MODAL_W - 36, tr("(sin resultados)"), 170, 184, 208);
+		draw_text_clip(MODAL_X + 38, MODAL_Y + 148, 26, 0, MODAL_X + MODAL_W - 38,
+			       tr("(sin resultados)"), g_th->text_dim.r, g_th->text_dim.g, g_th->text_dim.b);
 		return;
 	}
-	int vis = 10, rh = 58, y0 = MODAL_Y + 86;
+	int vis = 9, rh = 70, y0 = MODAL_Y + 96;
 	if (psel < pscroll) pscroll = psel;
 	if (psel >= pscroll + vis) pscroll = psel - vis + 1;
 	for (int i = 0; i < vis && pscroll + i < npicks; i++) {
 		int idx = pscroll + i;
 		int ry = y0 + i * rh;
 		int is_sel = (idx == psel);
-		fill_rrect(MODAL_X + 24, ry, MODAL_W - 48, rh - 8, 10,
-			   is_sel ? 245 : 175, is_sel ? 38 : 24, is_sel ? 92 : 34, is_sel ? 178 : 52);
-		draw_text_clip(MODAL_X + 42, ry + 32, 19, is_sel ? 1 : 0, MODAL_X + MODAL_W - 42,
-			       picks[idx].label, 240, 246, 255);
+		RgColor bg = is_sel ? g_th->sel_bg : g_th->card_bg;
+		fill_rrect(MODAL_X + 26, ry, MODAL_W - 52, rh - 10, 12, is_sel ? 245 : 185, bg.r, bg.g, bg.b);
+		draw_text_clip(MODAL_X + 46, ry + 39, 24, is_sel ? 1 : 0, MODAL_X + MODAL_W - 44,
+			       picks[idx].label, g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	}
 }
 
 static void draw_osk(void)
 {
 	draw_modal_frame(osk_prompt, tr("A: escribir   B: borrar   X: espacio   Y: mayus/simbolos"));
-	fill_rrect(MODAL_X + 28, MODAL_Y + 86, MODAL_W - 56, 58, 10, 235, 10, 15, 24);
+	fill_rrect(MODAL_X + 28, MODAL_Y + 96, MODAL_W - 56, 66, 12, 240,
+		   g_th->track_bg.r, g_th->track_bg.g, g_th->track_bg.b);
 	char b[160];
 	snprintf(b, sizeof b, "%s%s", osk_buf, ((now_ms() / 500) & 1) ? "_" : " ");
-	draw_text_clip(MODAL_X + 44, MODAL_Y + 123, 24, 1, MODAL_X + MODAL_W - 44, b, 114, 232, 154);
+	draw_text_clip(MODAL_X + 46, MODAL_Y + 139, 30, 1, MODAL_X + MODAL_W - 46, b,
+		       g_th->accent.r, g_th->accent.g, g_th->accent.b);
 
-	int cw = 84, ch = 84;
+	int cw = 96, ch = 92;
 	int x0 = MODAL_X + (MODAL_W - 10 * cw) / 2;
-	int y0 = MODAL_Y + 166;
+	int y0 = MODAL_Y + 184;
 	for (int r = 0; r < 4; r++) {
 		for (int c = 0; c < 10; c++) {
 			int x = x0 + c * cw, y = y0 + r * ch;
 			int is_sel = (r == osk_r && c == osk_c);
-			fill_rrect(x + 4, y + 4, cw - 8, ch - 8, 10,
-				   is_sel ? 250 : 210, is_sel ? 42 : 28, is_sel ? 102 : 38, is_sel ? 196 : 58);
+			RgColor bg = is_sel ? g_th->sel_bg : g_th->card_bg;
+			fill_rrect(x + 4, y + 4, cw - 8, ch - 8, 12, is_sel ? 250 : 215, bg.r, bg.g, bg.b);
 			char k[2] = { LAYER[osk_layer][r][c], '\0' };
-			float kw = measure_text(26, 1, k);
-			draw_text_clip(x + (cw - (int)kw) / 2, y + 50, 26, 1, x + cw - 4, k, 242, 246, 255);
+			float kw = measure_text(32, 1, k);
+			draw_text_clip(x + (cw - (int)kw) / 2, y + 57, 32, 1, x + cw - 4, k,
+				       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 		}
 	}
 	int aw = (10 * cw) / 4;
 	for (int c = 0; c < 4; c++) {
-		int x = x0 + c * aw, y = y0 + 4 * ch + 12;
+		int x = x0 + c * aw, y = y0 + 4 * ch + 14;
 		int is_sel = (osk_r == 4 && osk_c == c);
-		fill_rrect(x + 4, y + 4, aw - 8, 74, 10,
-			   is_sel ? 250 : 210, is_sel ? 42 : 32, is_sel ? 102 : 44, is_sel ? 196 : 68);
+		RgColor bg = is_sel ? g_th->sel_bg : g_th->pill_bg;
+		fill_rrect(x + 4, y + 4, aw - 8, 82, 12, is_sel ? 250 : 220, bg.r, bg.g, bg.b);
 		const char *oa = tr(OSKACT[c]);
-		float ow = measure_text(19, 1, oa);
-		draw_text_clip(x + (aw - (int)ow) / 2, y + 48, 19, 1, x + aw - 8, oa, 242, 246, 255);
+		float ow = measure_text(24, 1, oa);
+		draw_text_clip(x + (aw - (int)ow) / 2, y + 54, 24, 1, x + aw - 8, oa,
+			       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 	}
 }
 
 static void draw_confirm(void)
 {
 	draw_menu();
-	fill_rect(0, 0, g_sw, g_sh, 140, 4, 7, 14);
-	int cx = (g_sw - 640) / 2, cy = (g_sh - 250) / 2;
-	fill_rrect(cx - 2, cy - 2, 644, 254, 18, 220, 220, 96, 96);
-	fill_rrect(cx, cy, 640, 250, 16, 246, 18, 23, 36);
-	draw_text_clip(cx + 32, cy + 56, 24, 1, cx + 608, items[sel].label, 245, 248, 255);
-	draw_text_clip(cx + 32, cy + 114, 21, 1, cx + 608, tr("Seguro?"), 255, 196, 96);
+	fill_rect(0, 0, g_sw, g_sh, 150, 4, 7, 14);
+	int cx = (g_sw - 760) / 2, cy = (g_sh - 300) / 2;
+	fill_rrect(cx - 3, cy - 3, 766, 306, 20, 230, g_th->danger.r, g_th->danger.g, g_th->danger.b);
+	fill_rrect(cx, cy, 760, 300, 18, 248, g_th->modal_bg.r, g_th->modal_bg.g, g_th->modal_bg.b);
+	draw_text_clip(cx + 36, cy + 68, 29, 1, cx + 724, items[sel].label,
+		       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
+	draw_text_clip(cx + 36, cy + 136, 26, 1, cx + 724, tr("Seguro?"), 255, 204, 102);
 	/* Touch/gamepad buttons */
-	fill_rrect(cx + 32, cy + 156, 272, 62, 12, 240, 44, 118, 206);
-	fill_rrect(cx + 336, cy + 156, 272, 62, 12, 220, 48, 58, 78);
-	draw_text_clip(cx + 52, cy + 195, 18, 1, cx + 296, "A: OK", 255, 255, 255);
-	draw_text_clip(cx + 356, cy + 195, 18, 1, cx + 600, "B: Cancel", 230, 236, 246);
+	fill_rrect(cx + 36, cy + 190, 332, 74, 14, 245, g_th->sel_bg.r, g_th->sel_bg.g, g_th->sel_bg.b);
+	fill_rrect(cx + 392, cy + 190, 332, 74, 14, 225, g_th->pill_bg.r, g_th->pill_bg.g, g_th->pill_bg.b);
+	draw_text_clip(cx + 62, cy + 236, 24, 1, cx + 356, "A: OK", 255, 255, 255);
+	draw_text_clip(cx + 418, cy + 236, 24, 1, cx + 712, "B: Cancel",
+		       g_th->text_hi.r, g_th->text_hi.g, g_th->text_hi.b);
 }
 
 /* ---- Actions ---- */
@@ -1123,6 +1165,8 @@ static void handle(int act)
 			it->cur = (it->cur + (act == A_RIGHT ? 1 : it->nopt - 1)) % it->nopt;
 			it->loaded = 1;
 			it->dirty = 1;
+			if (it->set && !strncmp(it->set, "rgslide-ctl theme set", 21))
+				g_th = rg_theme_find(it->opt[it->cur]);
 		} else if (act == A_A) {
 			activate_menu_item(sel);
 		}
@@ -1255,7 +1299,7 @@ static void touch_set_slider(int idx, int tx)
 {
 	if (idx < 0 || idx >= nitems || items[idx].type != T_SLIDER) return;
 	Item *it = &items[idx];
-	int bx = DRAWER_X + 18 + 196, bw = 228;
+	int bx = DRAWER_X + 18 + 226, bw = 294;
 	int rel = tx - bx;
 	if (rel < 0) rel = 0;
 	if (rel > bw) rel = bw;
@@ -1288,7 +1332,7 @@ static void on_touch_down(void *data, struct wl_touch *t, uint32_t ser, uint32_t
 		int idx = mscroll + row;
 		if (idx >= 0 && idx < nitems) {
 			sel = idx;
-			if (items[idx].type == T_SLIDER && g_tx >= DRAWER_X + 200) {
+			if (items[idx].type == T_SLIDER && g_tx >= DRAWER_X + 230) {
 				g_drag_slider = idx;
 				touch_set_slider(idx, g_tx);
 			}
@@ -1343,42 +1387,42 @@ static void on_touch_up(void *data, struct wl_touch *t, uint32_t ser, uint32_t t
 	int x = g_tx0, y = g_ty0;
 	if (mode == M_MENU) {
 		if (x < DRAWER_X) { g_quit = 1; return; }
-		if (y < HEADER_H && x >= DRAWER_X + DRAWER_W - 100) { g_quit = 1; return; }
+		if (y < HEADER_H && x >= DRAWER_X + DRAWER_W - 115) { g_quit = 1; return; }
 		if (y >= LIST_Y && y < LIST_Y + LIST_H) {
 			int idx = mscroll + (y - LIST_Y) / ROW_H;
 			if (idx >= 0 && idx < nitems) {
 				sel = idx;
 				if (items[idx].type == T_CHOICE) {
-					handle(x < DRAWER_X + DRAWER_W - 140 ? A_LEFT : A_RIGHT);
+					handle(x < DRAWER_X + DRAWER_W - 170 ? A_LEFT : A_RIGHT);
 				} else if (items[idx].type != T_SLIDER) {
 					activate_menu_item(idx);
 				}
 			}
 		}
 	} else if (mode == M_CONFIRM) {
-		int cx = (g_sw - 640) / 2, cy = (g_sh - 250) / 2;
-		if (y >= cy + 150 && y <= cy + 225 && x >= cx + 28 && x <= cx + 310) handle(A_A);
+		int cx = (g_sw - 760) / 2, cy = (g_sh - 300) / 2;
+		if (y >= cy + 185 && y <= cy + 270 && x >= cx + 30 && x <= cx + 375) handle(A_A);
 		else handle(A_B);
 	} else if (mode == M_VIEW) {
-		if (y < MODAL_Y + 72 && x >= MODAL_X + MODAL_W - 110) handle(A_B);
+		if (y < MODAL_Y + 84 && x >= MODAL_X + MODAL_W - 135) handle(A_B);
 		else if (x < MODAL_X || x > MODAL_X + MODAL_W || y < MODAL_Y || y > MODAL_Y + MODAL_H) handle(A_B);
 	} else if (mode == M_PICK) {
-		if (y < MODAL_Y + 72 && x >= MODAL_X + MODAL_W - 110) { handle(A_B); return; }
-		int y0 = MODAL_Y + 86, rh = 58;
-		if (!pl_loading && x >= MODAL_X + 24 && x <= MODAL_X + MODAL_W - 24 && y >= y0 && y < y0 + 10 * rh) {
+		if (y < MODAL_Y + 84 && x >= MODAL_X + MODAL_W - 135) { handle(A_B); return; }
+		int y0 = MODAL_Y + 96, rh = 70;
+		if (!pl_loading && x >= MODAL_X + 26 && x <= MODAL_X + MODAL_W - 26 && y >= y0 && y < y0 + 9 * rh) {
 			int idx = pscroll + (y - y0) / rh;
 			if (idx >= 0 && idx < npicks) { psel = idx; handle(A_A); }
 		}
 	} else if (mode == M_OSK) {
-		if (y < MODAL_Y + 72 && x >= MODAL_X + MODAL_W - 110) { handle(A_B); return; }
-		int cw = 84, ch = 84;
+		if (y < MODAL_Y + 84 && x >= MODAL_X + MODAL_W - 135) { handle(A_B); return; }
+		int cw = 96, ch = 92;
 		int x0 = MODAL_X + (MODAL_W - 10 * cw) / 2;
-		int y0 = MODAL_Y + 166;
+		int y0 = MODAL_Y + 184;
 		if (x >= x0 && x < x0 + 10 * cw && y >= y0 && y < y0 + 4 * ch) {
 			osk_r = (y - y0) / ch;
 			osk_c = (x - x0) / cw;
 			handle(A_A);
-		} else if (x >= x0 && x < x0 + 10 * cw && y >= y0 + 4 * ch + 10 && y < y0 + 4 * ch + 90) {
+		} else if (x >= x0 && x < x0 + 10 * cw && y >= y0 + 4 * ch + 10 && y < y0 + 4 * ch + 100) {
 			osk_r = 4;
 			osk_c = (x - x0) / ((10 * cw) / 4);
 			if (osk_c > 3) osk_c = 3;
@@ -1716,6 +1760,7 @@ static void tick_jobs(void)
 
 static void destroy_surface(void)
 {
+	unlink(PANEL_OPEN_MARKER);
 	if (g_lsurf) { zwlr_layer_surface_v1_destroy(g_lsurf); g_lsurf = NULL; }
 	if (g_surf) { wl_surface_destroy(g_surf); g_surf = NULL; }
 	g_configured = 0;
@@ -1730,6 +1775,7 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 
 	lang_init();
+	g_th = rg_theme_load();
 	if (argc < 2) {
 		fprintf(stderr, "usage: rgslide-panel <file.menu> | --view <title> <cmd> [sec]\n");
 		return 1;
@@ -1758,6 +1804,11 @@ int main(int argc, char **argv)
 	}
 
 	open_gamepads();
+
+	{
+		int mfd = open(PANEL_OPEN_MARKER, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+		if (mfd >= 0) close(mfd);
+	}
 
 	g_surf = wl_compositor_create_surface(g_comp);
 	g_lsurf = zwlr_layer_shell_v1_get_layer_surface(
