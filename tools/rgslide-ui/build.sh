@@ -137,6 +137,10 @@ if [ "$BUILD_OSD" -eq 1 ]; then
     build_wl_bin "rgslide-osd"
 fi
 
+if [ "$BUILD_PANEL" -eq 1 ]; then
+    build_wl_bin "rgslide-wl-focus"
+fi
+
 if [ "$BUILD_UI" -eq 1 ]; then
     out="$OUT_DIR/rgslide-ui"
     if needs_rebuild "$out" "$UI_DIR/rgslide-ui.c" "$UI_DIR/lang.h" "$UI_DIR/stb_truetype.h"; then

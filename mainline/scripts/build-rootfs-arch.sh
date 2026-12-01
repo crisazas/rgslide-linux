@@ -384,6 +384,7 @@ if [ "$WITH_DROIDLOOM" = "1" ] || [ -x "$STAGE/usr/bin/droidloomd" ]; then
     echo "[build-rootfs-arch] configuring Droidloom (Android 17) + labwc + Thunar touch File Manager..."
     sudo install -d -m 0755 \
         "$STAGE/etc/polkit-1/rules.d" \
+        "$STAGE/etc/systemd/system/droidloomd.service.d" \
         "$STAGE/etc/systemd/user/droidloom.service.d" \
         "$STAGE/etc/systemd/system/multi-user.target.wants" \
         "$STAGE/usr/local/sbin"
@@ -398,16 +399,24 @@ polkit.addRule(function(action, subject) {
 });
 EOF
 
+    sudo tee "$STAGE/etc/systemd/system/droidloomd.service.d/10-rgslide.conf" >/dev/null <<'EOF'
+[Service]
+ExecStartPre=/usr/local/sbin/rgslide-droidloom-prepare
+Environment=DROIDLOOM_BIG_CPUS=4-7
+Environment=DROIDLOOM_LITTLE_CPUS=0-3
+EOF
+
     sudo tee "$STAGE/etc/systemd/user/droidloom.service.d/10-rgslide.conf" >/dev/null <<'EOF'
 [Service]
 Environment=DROIDLOOM_MODE=mobile
+Environment=DROIDLOOM_BIG_CPUS=4-7
+Environment=DROIDLOOM_LITTLE_CPUS=0-3
 EOF
 
     # First-boot hardware setup: generates /etc/droidloom/cell.json on real RG Slide hardware,
-    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), and mounts
-    # host /home/console/ROMs and /home/console/Downloads into Android shared storage.
-    # Keeps upstream DroidloomIME (HostInputMethod) enabled so Android text fields drive
-    # squeekboard natively via Wayland zwp_text_input_v3 / zwp_input_method_v2.
+    # switches Panfrost's graphics backend to drm_dma_heap (/dev/dma_heap/system), mounts
+    # host /home/console/ROMs and /home/console/Downloads into Android shared storage, and
+    # runs rgslide-droidloom-prepare (Mesa GL default, dex2oat CPU cap, Launcher3 re-enable).
     sudo tee "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot" >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
@@ -434,6 +443,9 @@ d["shared_storage_directories"] = [
 ]
 json.dump(d, open(p, "w"), indent=2)
 PY
+fi
+if [ -x /usr/local/sbin/rgslide-droidloom-prepare ]; then
+    /usr/local/sbin/rgslide-droidloom-prepare || true
 fi
 EOF
     sudo chmod 0755 "$STAGE/usr/local/sbin/rgslide-droidloom-firstboot"
@@ -537,6 +549,10 @@ EOF
 </actions>
 EOF
 
+    sudo tee "$HDIR/ROMs/android/00 Android Launcher.sh" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom launch com.android.launcher3 --component com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher
+EOF
     sudo tee "$HDIR/ROMs/android/00 Android Settings.sh" >/dev/null <<'EOF'
 #!/bin/sh
 exec /usr/local/bin/rgslide-droidloom launch com.android.settings --component com.android.settings/com.android.settings.Settings
@@ -558,6 +574,7 @@ EOF
 exec /usr/local/bin/rgslide-droidloom filemanager /home/console/ROMs
 EOF
     sudo chmod 0755 \
+        "$HDIR/ROMs/android/00 Android Launcher.sh" \
         "$HDIR/ROMs/android/00 Android Settings.sh" \
         "$HDIR/ROMs/android/01 Android Files.sh" \
         "$HDIR/ROMs/android/02 Install APKs.sh" \

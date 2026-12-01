@@ -381,6 +381,9 @@ ensure_droidloom_ready() {
     fi
     update_splash "Waiting for Android 17 to finish booting..."
     droidloomctl wait || return 1
+    if command -v rgslide-ctl >/dev/null 2>&1; then
+        rgslide-ctl android-gl apply >/dev/null 2>&1 || true
+    fi
     if [ ! -f "${HOME_DIR}/.config/droidloom/rgslide-dpi-applied" ]; then
         if droidloomctl dpi 280 >/dev/null 2>&1; then
             mkdir -p "${HOME_DIR}/.config/droidloom"
@@ -403,6 +406,10 @@ write_builtin_shortcuts() {
     # Remove older redundant Linux file manager entry inside Android section
     rm -f "${ANDROID_DIR}/04 File Manager (Touch).sh" 2>/dev/null || true
 
+    cat > "${ANDROID_DIR}/00 Android Launcher.sh" <<'EOF'
+#!/bin/sh
+exec /usr/local/bin/rgslide-droidloom launch com.android.launcher3 --component com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher
+EOF
     cat > "${ANDROID_DIR}/00 Android Settings.sh" <<'EOF'
 #!/bin/sh
 exec /usr/local/bin/rgslide-droidloom launch com.android.settings --component com.android.settings/com.android.settings.Settings
@@ -420,6 +427,7 @@ EOF
 exec /usr/local/bin/rgslide-droidloom sync --boot
 EOF
     chmod 0755 \
+        "${ANDROID_DIR}/00 Android Launcher.sh" \
         "${ANDROID_DIR}/00 Android Settings.sh" \
         "${ANDROID_DIR}/01 Android Files.sh" \
         "${ANDROID_DIR}/02 Install APKs.sh" \
@@ -450,7 +458,7 @@ sync_shortcuts_from_desktop_and_ctl() {
             [ -n "$name" ] && [ -n "$comp" ] || continue
             pkg="${comp%%/*}"
             case "$pkg" in
-                com.android.settings|com.android.documentsui|com.android.inputmethod.latin) continue ;;
+                com.android.settings|com.android.documentsui|com.android.inputmethod.latin|com.android.launcher3) continue ;;
             esac
             safe="$(sanitize_filename "$name")"
             [ -n "$safe" ] || safe="$pkg"
@@ -478,7 +486,7 @@ EOF
             fi
             [ -n "$pkg" ] || continue
             case "$pkg" in
-                com.android.settings|com.android.documentsui|com.android.inputmethod.latin) continue ;;
+                com.android.settings|com.android.documentsui|com.android.inputmethod.latin|com.android.launcher3) continue ;;
             esac
             safe="$(sanitize_filename "${name:-$pkg}")"
             [ -n "$safe" ] || safe="$pkg"

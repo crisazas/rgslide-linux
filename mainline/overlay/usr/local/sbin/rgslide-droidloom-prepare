@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Prepare RG Slide's merged Droidloom framework RC before droidloomd starts.
+
+Merges upstream /usr/lib/droidloom/current/ime/droidloom-framework.rc with
+/usr/share/rgslide/droidloom/rgslide-android.rc into /var/lib/rgslide/droidloom-framework.rc
+and updates /etc/droidloom/cell.json's /vendor/etc/init/droidloom-framework.rc override.
+Upstream /usr/lib/droidloom files are never modified, so pacman upgrades stay clean.
+"""
+
+import json
+import os
+import re
+import sys
+
+UPSTREAM_RC = "/usr/lib/droidloom/current/ime/droidloom-framework.rc"
+RGSLIDE_RC = "/usr/share/rgslide/droidloom/rgslide-android.rc"
+MERGED_RC = "/var/lib/rgslide/droidloom-framework.rc"
+CELL_JSON = "/etc/droidloom/cell.json"
+TARGET_RC = "/vendor/etc/init/droidloom-framework.rc"
+STALE_RC = "/vendor/etc/init/rgslide-android.rc"
+
+
+def main() -> int:
+    if not os.path.isfile(UPSTREAM_RC) or not os.path.isfile(RGSLIDE_RC):
+        return 0
+
+    with open(UPSTREAM_RC, "r", encoding="utf-8") as f:
+        upstream = f.read()
+    with open(RGSLIDE_RC, "r", encoding="utf-8") as f:
+        rgslide = f.read()
+
+    # Keep boot-time app optimization gentle on the T820 handheld (speed-profile
+    # instead of full AOT speed across every installed APK on every boot).
+    upstream = re.sub(
+        r"(service\s+droidloom-app-optimize\s+/system/bin/cmd\s+package\s+compile\s+-m\s+)speed\b",
+        r"\1speed-profile",
+        upstream,
+    )
+
+    os.makedirs(os.path.dirname(MERGED_RC), exist_ok=True)
+    merged = upstream.rstrip() + "\n\n" + rgslide.lstrip()
+    tmp_rc = MERGED_RC + ".tmp"
+    with open(tmp_rc, "w", encoding="utf-8") as f:
+        f.write(merged)
+    os.chmod(tmp_rc, 0o644)
+    os.replace(tmp_rc, MERGED_RC)
+
+    if os.path.isfile(CELL_JSON):
+        with open(CELL_JSON, "r", encoding="utf-8") as f:
+            cell = json.load(f)
+        overrides = cell.setdefault("android_file_overrides", [])
+        overrides[:] = [o for o in overrides if o.get("target") != STALE_RC]
+        updated = False
+        for o in overrides:
+            if o.get("target") == TARGET_RC:
+                o["source"] = MERGED_RC
+                updated = True
+                break
+        if not updated:
+            overrides.append({"source": MERGED_RC, "target": TARGET_RC})
+        tmp_cell = CELL_JSON + ".tmp"
+        with open(tmp_cell, "w", encoding="utf-8") as f:
+            json.dump(cell, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp_cell, 0o644)
+        os.replace(tmp_cell, CELL_JSON)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

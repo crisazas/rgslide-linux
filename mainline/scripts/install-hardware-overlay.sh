@@ -41,6 +41,7 @@ UI_BIN="${UI_BIN:-$ROOT_DIR/out/rgslide-ui.lang}"
 [ -x "$UI_BIN" ] || UI_BIN="$ROOT_DIR/out/rgslide-ui"
 OSD_BIN="${OSD_BIN:-$ROOT_DIR/out/rgslide-osd}"
 PANEL_BIN="${PANEL_BIN:-$ROOT_DIR/out/rgslide-panel}"
+FOCUS_BIN="${FOCUS_BIN:-$ROOT_DIR/out/rgslide-wl-focus}"
 
 ensure_wayland_ui_bins() {
     local stage_sysroot="${1:-}"
@@ -68,6 +69,7 @@ check_artifacts() {
         "$UI_BIN"
         "$OSD_BIN"
         "$PANEL_BIN"
+        "$FOCUS_BIN"
     )
     if [ "$INSTALL_ESDE" = "1" ]; then
         reqs+=("$ESDE_SRC/bin/es-de")
@@ -217,6 +219,9 @@ if [ -x "$OSD_BIN" ]; then
 fi
 if [ -x "$PANEL_BIN" ]; then
     sudo install -m 0755 "$PANEL_BIN" "$STAGE/usr/local/bin/rgslide-panel"
+fi
+if [ -x "$FOCUS_BIN" ]; then
+    sudo install -m 0755 "$FOCUS_BIN" "$STAGE/usr/local/bin/rgslide-wl-focus"
 fi
 sudo tee "$STAGE/usr/local/bin/rgslide-ui" >/dev/null <<EOF
 #!/bin/sh

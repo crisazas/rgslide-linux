@@ -24,6 +24,7 @@ PS=/sys/class/power_supply/battery; [ -d "$PS" ] || PS=/sys/class/power_supply/s
 DISPCONF=/etc/default/rgslide-display
 THEMECONF=/etc/default/rgslide-theme
 HUDCONF=/etc/default/rgslide-hud
+ANDROIDCONF=/etc/default/rgslide-android
 
 die() { tt "$*" >&2; echo >&2; exit 1; }
 dief() { tf "$@" >&2; echo >&2; exit 1; }
@@ -615,6 +616,163 @@ cmd_usb() {
 	esac
 }
 
+# ---------- Android (Droidloom): driver GL y selector de apps ----------
+android_gl_get() {
+	v=$(sed -n 's/^GAMES_GL_DRIVER=//p' "$ANDROIDCONF" 2>/dev/null | tail -n 1 | tr -d "\"' ")
+	case "$v" in mesa|angle) echo "$v";; *) echo mesa;; esac
+}
+android_gl_apply() {
+	drv="${1:-$(android_gl_get)}"
+	[ -S /run/droidloom/control.sock ] || return 0
+	XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+		systemctl --user is-active --quiet droidloom.service 2>/dev/null || return 0
+	python3 - "$drv" <<'PY'
+import json, socket, sys
+drv = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(6.0)
+s.connect("/run/droidloom/control.sock")
+s.sendall(json.dumps({"command": "set_games_driver", "driver": drv}).encode("utf-8"))
+s.shutdown(socket.SHUT_WR)
+chunks = []
+while True:
+    b = s.recv(4096)
+    if not b:
+        break
+    chunks.append(b)
+s.close()
+resp = json.loads(b"".join(chunks).decode("utf-8"))
+if not resp.get("ok"):
+    sys.stderr.write((resp.get("message") or "set_games_driver failed") + "\n")
+    sys.exit(1)
+PY
+}
+cmd_android_gl() {
+	case "${1:-get}" in
+	get) android_gl_get;;
+	apply)
+		[ "$DRY" = 1 ] && { echo "[dry-run] apply GAMES_GL_DRIVER=$(android_gl_get)"; return 0; }
+		android_gl_apply "$(android_gl_get)"
+		;;
+	set)
+		case "$2" in mesa|angle) ;; *) die "android-gl set mesa|angle";; esac
+		if [ "$DRY" = 1 ]; then echo "[dry-run] GAMES_GL_DRIVER=$2 en $ANDROIDCONF"; return 0; fi
+		printf '# RG Slide Android (Droidloom) runtime defaults\nGAMES_GL_DRIVER=%s\n' "$2" \
+			| sudo -n tee "$ANDROIDCONF" >/dev/null || dief "no pude escribir %s" "$ANDROIDCONF"
+		android_gl_apply "$2" >/dev/null 2>&1 || true
+		osd_send "perf GL: $(tt "$2")"
+		sayf "Driver GL Android: %s" "$(tt "$2")"
+		;;
+	*) die "android-gl [get|set mesa|angle|apply]";;
+	esac
+}
+android_apps_list() {
+	if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ]; then
+		. /run/rgslide/wayland.env
+		export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+	fi
+	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+	if ! systemctl --user is-active --quiet droidloom.service 2>/dev/null; then
+		printf '__INACTIVE__\t%s\t\n' "$(tt 'Android inactivo (abre una app desde ES-DE)')"
+		return 0
+	fi
+	open_wins=""
+	open_cnt=0
+	if have rgslide-wl-focus; then
+		open_wins=$(rgslide-wl-focus list 2>/dev/null || true)
+		open_cnt=$(printf '%s\n' "$open_wins" | awk -F"$TAB" 'NF>=3 && tolower($3) !~ /es-de/ && tolower($4) !~ /emulationstation/{c++} END{print c+0}')
+		if [ "$open_cnt" -ge 2 ]; then
+			printf '__NEXT__\t%s\t\n' "$(tt 'Alternar ventana abierta')"
+		fi
+	fi
+	tag_open() {
+		case "$open_wins" in *"$1"*) printf ' [%s]' "$(tt abierta)";; esac
+	}
+	printf 'com.android.launcher3|com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher\t%s%s\t\n' \
+		"$(tt 'Android Launcher (escritorio)')" "$(tag_open com.android.launcher3)"
+	printf 'com.android.settings|com.android.settings/com.android.settings.Settings\t%s%s\t\n' \
+		"$(tt 'Ajustes de Android')" "$(tag_open com.android.settings)"
+	printf 'com.android.documentsui|com.android.documentsui/com.android.documentsui.LauncherActivity\t%s%s\t\n' \
+		"$(tt 'Archivos de Android')" "$(tag_open com.android.documentsui)"
+	droidloomctl applications 2>/dev/null | awk -F"$TAB" -v ow="$open_wins" -v otag=" [$(tt abierta)]" '
+		NF >= 2 && $1 != "" && $2 != "" {
+			pkg = $2; sub(/\/.*/, "", pkg)
+			if (pkg == "com.android.settings" || pkg == "com.android.documentsui" || pkg == "com.android.inputmethod.latin" || pkg == "com.android.launcher3") next
+			m = (index(ow, pkg) > 0) ? otag : ""
+			printf "%s|%s\t%s%s\t\n", pkg, $2, $1, m
+		}' | sort -t"$TAB" -k2,2f
+}
+android_launch_app() {
+	spec="$1"
+	[ -n "$spec" ] || die "android launch PKG[|COMPONENT]"
+	if [ "$spec" = "__INACTIVE__" ]; then
+		say "Android no esta activo. Abre primero cualquier app desde la carpeta Android en ES-DE."
+		return 0
+	fi
+	if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ]; then
+		. /run/rgslide/wayland.env
+		export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
+	fi
+	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+	if [ "$spec" = "__NEXT__" ]; then
+		if have rgslide-wl-focus; then
+			win=$(rgslide-wl-focus next 2>/dev/null || true)
+			if [ -n "$win" ]; then
+				title=$(printf '%s' "$win" | cut -f2)
+				osd_send "msg ${title:-Android}"
+				pkill -TERM -x rgslide-panel 2>/dev/null || true
+				return 0
+			fi
+		fi
+		say "No hay otras ventanas abiertas."
+		return 1
+	fi
+	pkg="${spec%%|*}"
+	comp=""
+	case "$spec" in *\|*) comp="${spec#*|}";; esac
+	if [ "$DRY" = 1 ]; then
+		echo "[dry-run] droidloomctl launch $pkg ${comp:+--component $comp}"
+		return 0
+	fi
+	if have rgslide-wl-focus && rgslide-wl-focus focus "$pkg" 2>/dev/null; then
+		osd_send "msg Android: ${pkg##*.}"
+		pkill -TERM -x rgslide-panel 2>/dev/null || true
+		return 0
+	fi
+	ok=0
+	out=""
+	if [ -n "$comp" ]; then
+		if out=$(droidloomctl launch "$pkg" --component "$comp" 2>&1); then
+			ok=1
+		fi
+	fi
+	if [ "$ok" = 0 ]; then
+		if out=$(droidloomctl launch "$pkg" 2>&1); then
+			ok=1
+		fi
+	fi
+	if [ "$ok" = 1 ]; then
+		if have rgslide-wl-focus; then
+			sleep 0.2
+			rgslide-wl-focus focus "$pkg" 2>/dev/null || true
+		fi
+		osd_send "msg Android: ${pkg##*.}"
+		pkill -TERM -x rgslide-panel 2>/dev/null || true
+		return 0
+	fi
+	printf '%s\n' "$out"
+	return 1
+}
+cmd_android() {
+	sub=$1; [ $# -gt 0 ] && shift
+	case "$sub" in
+	apps) android_apps_list;;
+	launch) android_launch_app "$1";;
+	gl) cmd_android_gl "$@";;
+	*) die "android: apps|launch SPEC|gl [get|set mesa|angle|apply]";;
+	esac
+}
+
 # ---------- rescate / matar juego ----------
 cmd_kill_game() {
 	say "Cerrando juego..."
@@ -644,6 +802,8 @@ perf) cmd_perf "$@";;
 display) cmd_display "$@";;
 theme) cmd_theme "$@";;
 hud) cmd_hud "$@";;
+android-gl) cmd_android_gl "$@";;
+android) cmd_android "$@";;
 screenshot) cmd_screenshot "$@";;
 net) cmd_net;;
 lang) cmd_lang "$@";;

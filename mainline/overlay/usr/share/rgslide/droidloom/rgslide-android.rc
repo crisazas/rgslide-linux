@@ -1,0 +1,46 @@
+# RG Slide mainline Android (Droidloom) init overrides.
+# Mounted at /vendor/etc/init/rgslide-android.rc via /etc/droidloom/cell.json
+# so upstream /usr/lib/droidloom files stay untouched across package upgrades.
+
+on early-init
+    # Default Android games to native Mesa Panfrost GLES instead of ANGLE-over-panvk.
+    # If the user explicitly switches to ANGLE (persist.vendor.droidloom.games_gl_driver=angle),
+    # droidloom-framework.rc still overrides this property back to 1.
+    setprop debug.graphics.angle.force_enable_angle_for_games 0
+
+    # Keep ART dex2oat background/install compilation bounded to 2 threads on the
+    # 4 LITTLE Cortex-A55 cores (cpu0-3) so Play Store installs and boot reconciliation
+    # never peg all 8 T820 cores at 100%.
+    setprop dalvik.vm.dex2oat-threads 2
+    setprop dalvik.vm.boot-dex2oat-threads 4
+    setprop dalvik.vm.background-dex2oat-threads 2
+    setprop dalvik.vm.restore-dex2oat-threads 2
+    setprop dalvik.vm.dex2oat-cpu-set 0,1,2,3
+    setprop dalvik.vm.background-dex2oat-cpu-set 0,1,2,3
+    setprop dalvik.vm.restore-dex2oat-cpu-set 0,1,2,3
+    setprop ro.sys.fw.dex2oat_thread_count 2
+
+on post-fs-data
+    # Runs after droidloom-framework.rc (alphabetical order). Use speed-profile
+    # instead of full AOT speed for installs and background dexopt so Play Store
+    # app installs/updates stay responsive on the T820 handheld.
+    setprop pm.dexopt.install speed-profile
+    setprop pm.dexopt.install-fast skip
+    setprop pm.dexopt.install-bulk speed-profile
+    setprop pm.dexopt.install-bulk-secondary verify
+    setprop pm.dexopt.install-bulk-downgraded verify
+    setprop pm.dexopt.bg-dexopt speed-profile
+
+# Re-enable stock AOSP Launcher3 after droidloom-home-setup finishes so users can
+# open an Android desktop/app-drawer window inside the same Droidloom session
+# without interfering with Droidloom's own HOME activity verification.
+service rgslide-launcher-enable /system/bin/cmd package enable --user 0 com.android.launcher3
+    class late_start
+    user shell
+    group shell
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+on property:init.svc.droidloom-home-setup=stopped
+    start rgslide-launcher-enable

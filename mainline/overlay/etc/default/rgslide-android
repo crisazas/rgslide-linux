@@ -1,0 +1,2 @@
+# RG Slide Android (Droidloom) runtime defaults (managed by rgslide-ctl android-gl)
+GAMES_GL_DRIVER=mesa
