@@ -224,6 +224,7 @@ def run_retroarch(core, rom):
                             g.quit_cleanly("Guardando y saliendo...")
                             break
                         clear_all_flags()
+                        set_refresh("game")
                         set_session("game")
                         g.send("PAUSE_TOGGLE")
                         continue
@@ -338,6 +339,7 @@ def run_generic(cmd):
                         clear_all_flags()
                         return 0
                     clear_all_flags()
+                    set_refresh("game")
                     set_session("game")
                     _kill_group(p, signal.SIGCONT)
                     continue

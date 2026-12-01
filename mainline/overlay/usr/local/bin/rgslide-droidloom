@@ -275,18 +275,22 @@ show_notice() {
 }
 
 open_control_panel() {
-    [ -x /usr/local/bin/rgslide-ui.bin ] || return 0
     [ -r /usr/share/rgslide/ui/panel.menu ] || return 0
 
     buzz 1 60
     log "opening RG Slide Control Panel over Wayland"
-    SDL_VIDEODRIVER=wayland \
-    SDL_AUDIODRIVER=pulseaudio \
-    WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
-    SDL_GAMECONTROLLERCONFIG="$RGSLIDE_GC_CONFIG" \
-    SDL_GAMECONTROLLERCONFIG_FILE="${HOME_DIR}/.config/SDL-GameControllerDB/gamecontrollerdb.txt" \
-    __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
-        /usr/local/bin/rgslide-ui.bin /usr/share/rgslide/ui/panel.menu >/tmp/rgslide-panel-wl.log 2>&1 || true
+    if [ -x /usr/local/bin/rgslide-panel ]; then
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+            /usr/local/bin/rgslide-panel /usr/share/rgslide/ui/panel.menu >/tmp/rgslide-panel-wl.log 2>&1 || true
+    elif [ -x /usr/local/bin/rgslide-ui.bin ]; then
+        SDL_VIDEODRIVER=wayland \
+        SDL_AUDIODRIVER=pulseaudio \
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+        SDL_GAMECONTROLLERCONFIG="$RGSLIDE_GC_CONFIG" \
+        SDL_GAMECONTROLLERCONFIG_FILE="${HOME_DIR}/.config/SDL-GameControllerDB/gamecontrollerdb.txt" \
+        __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+            /usr/local/bin/rgslide-ui.bin /usr/share/rgslide/ui/panel.menu >/tmp/rgslide-panel-wl.log 2>&1 || true
+    fi
     # Discard any stale hotkey flags triggered while the panel was open
     rm -f "$SETTINGS_FILE" 2>/dev/null || sudo -n rm -f "$SETTINGS_FILE" 2>/dev/null || true
 }

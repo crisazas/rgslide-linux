@@ -4,15 +4,26 @@
  * socket (/run/rgslide/osd.sock) for single-line updates:
  *   vol <0-100>       Volume pill (shows MUTE at 0%)
  *   bri <0-100>       Brightness pill
- *   msg <text>        Generic short status toast (e.g. "120 Hz")
+ *   hz <text>         Display refresh-rate toast (e.g. "90 Hz", "auto (120/60 Hz)")
+ *   perf <text>       Performance profile toast
+ *   fan <text>        Fan mode toast
+ *   bt <text>         Bluetooth status toast
+ *   usb <text>        USB-C mode toast
+ *   shot <text>       Screenshot saved toast
+ *   bat <text>        Battery alert toast
+ *   msg <text>        Generic status toast
+ *
+ * Also checks battery capacity every 30 s while idle and emits low-battery
+ * (<=15%) and critical-battery (<=5%) warnings once per discharge cycle.
  *
  * Helper mode:
  *   rgslide-osd --send "vol 65"
  *
  * Renders an ARGB8888 rounded translucent pill in ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
  * with keyboard_interactivity=NONE and an empty input region so it never steals
- * focus or touch. After 1.6 s of inactivity, destroys its layer surface and
- * wl_surface so wlroots immediately resumes zero-copy Direct Scanout.
+ * focus or touch. After 1.6 s (or 3.0 s for battery warnings) of inactivity,
+ * destroys its layer surface and wl_surface so wlroots immediately resumes
+ * zero-copy Direct Scanout.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -34,11 +45,14 @@
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
+#include "lang.h"
 
 #define OSD_SOCK "/run/rgslide/osd.sock"
-#define OSD_W 380
+#define OSD_W 420
 #define OSD_H 64
-#define OSD_HIDE_MS 1600
+#define OSD_HIDE_MS 1700
+#define OSD_ALERT_MS 3200
+#define BAT_POLL_MS 30000
 
 /* ---- Minimal inline zwlr_layer_shell_v1 / zwlr_layer_surface_v1 client bindings ---- */
 struct zwlr_layer_shell_v1;
@@ -178,8 +192,11 @@ static stbtt_fontinfo g_font;
 static int g_has_font;
 
 static char g_kind[16] = "vol";
-static char g_text[64] = "";
+static char g_text[96] = "";
 static int g_pct = -1;
+
+static int g_bat_warned_15 = 0;
+static int g_bat_warned_5 = 0;
 
 static uint64_t now_ms(void)
 {
@@ -222,12 +239,28 @@ static void load_font(void)
 	}
 }
 
-static inline uint32_t premul(uint8_t a, uint8_t r, uint8_t g, uint8_t b)
+static int utf8_next(const char **p)
 {
-	r = (uint8_t)((r * a + 127) / 255);
-	g = (uint8_t)((g * a + 127) / 255);
-	b = (uint8_t)((b * a + 127) / 255);
-	return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+	const unsigned char *s = (const unsigned char *)*p;
+	if (!*s) return 0;
+	if (*s < 0x80) { *p += 1; return *s; }
+	if ((*s & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+		int cp = ((*s & 0x1F) << 6) | (s[1] & 0x3F);
+		*p += 2;
+		return cp;
+	}
+	if ((*s & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+		int cp = ((*s & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+		*p += 3;
+		return cp;
+	}
+	if ((*s & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+		int cp = ((*s & 0x07) << 18) | ((s[1] & 0x3F) << 12) | ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+		*p += 4;
+		return cp;
+	}
+	*p += 1;
+	return '?';
 }
 
 static inline void blend_px(int x, int y, uint8_t a, uint8_t r, uint8_t g, uint8_t b)
@@ -245,6 +278,9 @@ static inline void blend_px(int x, int y, uint8_t a, uint8_t r, uint8_t g, uint8
 
 static void fill_rrect(int rx, int ry, int rw, int rh, int rad, uint8_t a, uint8_t r, uint8_t g, uint8_t b)
 {
+	if (rw <= 0 || rh <= 0) return;
+	if (rad * 2 > rw) rad = rw / 2;
+	if (rad * 2 > rh) rad = rh / 2;
 	for (int y = ry; y < ry + rh; y++) {
 		for (int x = rx; x < rx + rw; x++) {
 			int dx = 0, dy = 0;
@@ -258,21 +294,37 @@ static void fill_rrect(int rx, int ry, int rw, int rh, int rad, uint8_t a, uint8
 	}
 }
 
-static void draw_text(int x, int baseline_y, float px, const char *s, uint8_t r, uint8_t g, uint8_t b)
+static float measure_text(float px, const char *s)
+{
+	if (!g_has_font || !s) return 0.0f;
+	float scale = stbtt_ScaleForPixelHeight(&g_font, px);
+	float w = 0.0f;
+	while (*s) {
+		int cp = utf8_next(&s);
+		int adv, lsb;
+		stbtt_GetCodepointHMetrics(&g_font, cp, &adv, &lsb);
+		w += adv * scale;
+	}
+	return w;
+}
+
+static void draw_text_clipped(int x, int baseline_y, float px, int max_x, const char *s,
+			      uint8_t r, uint8_t g, uint8_t b)
 {
 	if (!g_has_font || !s) return;
 	float scale = stbtt_ScaleForPixelHeight(&g_font, px);
 	float cur_x = (float)x;
-	for (; *s; s++) {
-		int ch = (unsigned char)*s;
+	while (*s) {
+		int cp = utf8_next(&s);
 		int adv, lsb, x0, y0, x1, y1;
-		stbtt_GetCodepointHMetrics(&g_font, ch, &adv, &lsb);
-		stbtt_GetCodepointBitmapBox(&g_font, ch, scale, scale, &x0, &y0, &x1, &y1);
+		stbtt_GetCodepointHMetrics(&g_font, cp, &adv, &lsb);
+		stbtt_GetCodepointBitmapBox(&g_font, cp, scale, scale, &x0, &y0, &x1, &y1);
+		if (max_x > 0 && cur_x + adv * scale > (float)max_x) break;
 		int gw = x1 - x0, gh = y1 - y0;
 		if (gw > 0 && gh > 0) {
 			unsigned char *bmp = malloc((size_t)(gw * gh));
 			if (bmp) {
-				stbtt_MakeCodepointBitmap(&g_font, bmp, gw, gh, gw, scale, scale, ch);
+				stbtt_MakeCodepointBitmap(&g_font, bmp, gw, gh, gw, scale, scale, cp);
 				for (int py = 0; py < gh; py++)
 					for (int px_i = 0; px_i < gw; px_i++) {
 						uint8_t al = bmp[py * gw + px_i];
@@ -285,27 +337,48 @@ static void draw_text(int x, int baseline_y, float px, const char *s, uint8_t r,
 	}
 }
 
+static void badge_style(const char *kind, const char **tag, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+	if (!strcmp(kind, "hz"))        { *tag = "HZ";   *r = 72;  *g = 210; *b = 255; }
+	else if (!strcmp(kind, "perf")) { *tag = "PERF"; *r = 255; *g = 172; *b = 64;  }
+	else if (!strcmp(kind, "fan"))  { *tag = "FAN";  *r = 76;  *g = 224; *b = 186; }
+	else if (!strcmp(kind, "bt"))   { *tag = "BT";   *r = 96;  *g = 164; *b = 255; }
+	else if (!strcmp(kind, "usb"))  { *tag = "USB";  *r = 188; *g = 136; *b = 255; }
+	else if (!strcmp(kind, "shot")) { *tag = "SHOT"; *r = 104; *g = 232; *b = 148; }
+	else if (!strcmp(kind, "bat"))  { *tag = "BAT";  *r = 255; *g = 96;  *b = 96;  }
+	else                            { *tag = NULL;   *r = 140; *g = 192; *b = 255; }
+}
+
 static void draw_osd(void)
 {
 	if (!g_pixels) return;
 	memset(g_pixels, 0, g_buf_size);
 
-	/* Outer border + translucent dark pill */
-	fill_rrect(0, 0, OSD_W, OSD_H, 18, 220, 48, 72, 118);
-	fill_rrect(2, 2, OSD_W - 4, OSD_H - 4, 16, 232, 16, 22, 34);
+	uint8_t br = 56, bg = 88, bb = 140;
+	const char *tag = NULL;
+	uint8_t ar = 140, ag = 192, ab = 255;
+	if (g_pct < 0) {
+		badge_style(g_kind, &tag, &ar, &ag, &ab);
+		if (!strcmp(g_kind, "bat")) { br = 190; bg = 64; bb = 64; }
+		else if (tag) { br = (uint8_t)(ar / 2 + 24); bg = (uint8_t)(ag / 2 + 24); bb = (uint8_t)(ab / 2 + 24); }
+	}
+
+	/* Outer border + translucent dark glass pill */
+	fill_rrect(0, 0, OSD_W, OSD_H, 18, 224, br, bg, bb);
+	fill_rrect(2, 2, OSD_W - 4, OSD_H - 4, 16, 236, 15, 20, 32);
 
 	if (g_pct >= 0) {
 		int pct = g_pct < 0 ? 0 : (g_pct > 100 ? 100 : g_pct);
 		int is_bri = (strcmp(g_kind, "bri") == 0);
 		int is_mute = (!is_bri && pct == 0);
-		const char *tag = is_bri ? "BRI" : (is_mute ? "MUTE" : "VOL");
+		const char *ltag = is_bri ? "BRI" : (is_mute ? "MUTE" : "VOL");
 
-		draw_text(20, 40, 21.0f, tag,
-			  is_mute ? 245 : (is_bri ? 255 : 170),
-			  is_mute ? 110 : (is_bri ? 210 : 215),
-			  is_mute ? 110 : (is_bri ? 90 : 255));
+		draw_text_clipped(20, 40, 21.0f, 92, ltag,
+				  is_mute ? 245 : (is_bri ? 255 : 170),
+				  is_mute ? 110 : (is_bri ? 210 : 215),
+				  is_mute ? 110 : (is_bri ? 90 : 255));
 
-		int bx = 86, by = 24, bw = 216, bh = 16;
+		int bx = 92, by = 24, bw = 244, bh = 16;
 		fill_rrect(bx, by, bw, bh, 8, 255, 42, 54, 78);
 		int fw = (bw * pct) / 100;
 		if (fw > 0) {
@@ -319,11 +392,32 @@ static void draw_osd(void)
 
 		char pbuf[16];
 		snprintf(pbuf, sizeof pbuf, "%3d%%", pct);
-		draw_text(312, 40, 21.0f, pbuf, 238, 242, 248);
+		draw_text_clipped(346, 40, 21.0f, OSD_W - 14, pbuf, 238, 242, 248);
+	} else if (tag) {
+		/* Accent badge on the left + crisp label text */
+		int bw = (int)measure_text(18.0f, tag) + 26;
+		if (bw < 64) bw = 64;
+		if (bw > 96) bw = 96;
+		fill_rrect(16, 15, bw, 34, 10, 56, ar, ag, ab);
+		float tw = measure_text(18.0f, tag);
+		int tx = 16 + (bw - (int)tw) / 2;
+		draw_text_clipped(tx, 38, 18.0f, 16 + bw - 4, tag, ar, ag, ab);
+
+		int lx = 16 + bw + 16;
+		float fsz = 21.0f;
+		if (measure_text(fsz, g_text) > (float)(OSD_W - lx - 18))
+			fsz = 18.0f;
+		draw_text_clipped(lx, 40, fsz, OSD_W - 16, g_text, 240, 244, 252);
 	} else {
-		draw_text(24, 41, 22.0f, g_text, 238, 242, 248);
+		float fsz = 21.0f;
+		float tw = measure_text(fsz, g_text);
+		if (tw > (float)(OSD_W - 40)) {
+			fsz = 18.0f;
+			tw = measure_text(fsz, g_text);
+		}
+		int tx = (tw < (float)(OSD_W - 40)) ? (OSD_W - (int)tw) / 2 : 20;
+		draw_text_clipped(tx, 40, fsz, OSD_W - 18, g_text, 240, 244, 252);
 	}
-	(void)premul;
 }
 
 static int create_shm_buffer(void)
@@ -414,6 +508,67 @@ static void show_osd(void)
 	}
 }
 
+static int read_sysfs_str(const char *path, char *out, size_t cap)
+{
+	FILE *f = fopen(path, "r");
+	if (!f) return -1;
+	if (!fgets(out, (int)cap, f)) { fclose(f); return -1; }
+	fclose(f);
+	out[strcspn(out, "\r\n")] = '\0';
+	return 0;
+}
+
+static int check_battery_alert(uint64_t *hide_at)
+{
+	static const char *ps_dirs[] = {
+		"/sys/class/power_supply/battery",
+		"/sys/class/power_supply/sc27xx-fgu",
+		NULL
+	};
+	char cap_s[16], st_s[32], path[128];
+	int cap = -1;
+	int discharging = 0;
+
+	for (int i = 0; ps_dirs[i]; i++) {
+		snprintf(path, sizeof path, "%s/capacity", ps_dirs[i]);
+		if (read_sysfs_str(path, cap_s, sizeof cap_s) != 0) continue;
+		cap = atoi(cap_s);
+		snprintf(path, sizeof path, "%s/status", ps_dirs[i]);
+		if (read_sysfs_str(path, st_s, sizeof st_s) == 0 &&
+		    !strcasecmp(st_s, "Discharging"))
+			discharging = 1;
+		break;
+	}
+	if (cap < 0) return 0;
+
+	if (!discharging) {
+		if (cap > 8) g_bat_warned_5 = 0;
+		if (cap > 18) g_bat_warned_15 = 0;
+		return 0;
+	}
+
+	if (cap <= 5 && !g_bat_warned_5) {
+		g_bat_warned_5 = 1;
+		g_bat_warned_15 = 1;
+		strcpy(g_kind, "bat");
+		g_pct = -1;
+		snprintf(g_text, sizeof g_text, "%s (%d%%)", tr("Bateria critica"), cap);
+		*hide_at = now_ms() + OSD_ALERT_MS;
+		show_osd();
+		return 1;
+	}
+	if (cap <= 15 && !g_bat_warned_15) {
+		g_bat_warned_15 = 1;
+		strcpy(g_kind, "bat");
+		g_pct = -1;
+		snprintf(g_text, sizeof g_text, "%s (%d%%)", tr("Bateria baja"), cap);
+		*hide_at = now_ms() + OSD_ALERT_MS;
+		show_osd();
+		return 1;
+	}
+	return 0;
+}
+
 static void on_global(void *data, struct wl_registry *reg, uint32_t name,
 		      const char *iface, uint32_t ver)
 {
@@ -451,6 +606,7 @@ static int send_msg(const char *msg)
 
 int main(int argc, char **argv)
 {
+	(void)lang_cols;
 	if (argc >= 3 && !strcmp(argv[1], "--send"))
 		return send_msg(argv[2]);
 
@@ -458,6 +614,7 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_sig);
 	signal(SIGPIPE, SIG_IGN);
 
+	lang_init();
 	load_font();
 
 	g_dpy = wl_display_connect(NULL);
@@ -491,6 +648,7 @@ int main(int argc, char **argv)
 
 	int wlfd = wl_display_get_fd(g_dpy);
 	uint64_t hide_at = 0;
+	uint64_t next_bat = now_ms() + 10000;
 
 	while (!g_stop) {
 		while (wl_display_prepare_read(g_dpy) != 0)
@@ -500,10 +658,11 @@ int main(int argc, char **argv)
 			break;
 		}
 
-		int timeout = -1;
+		uint64_t t = now_ms();
+		int timeout = (t >= next_bat) ? 0 : (int)(next_bat - t);
 		if (g_visible) {
-			uint64_t t = now_ms();
-			timeout = (t >= hide_at) ? 0 : (int)(hide_at - t);
+			int rem = (t >= hide_at) ? 0 : (int)(hide_at - t);
+			if (rem < timeout) timeout = rem;
 		}
 
 		struct pollfd pfds[2] = {
@@ -529,35 +688,49 @@ int main(int argc, char **argv)
 		}
 
 		if (pfds[1].revents & POLLIN) {
-			char buf[128];
+			char buf[160];
 			ssize_t n;
 			int updated = 0;
+			int dur = OSD_HIDE_MS;
 			while ((n = recv(sfd, buf, sizeof buf - 1, MSG_DONTWAIT)) > 0) {
 				buf[n] = '\0';
 				while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
-				if (!strncmp(buf, "vol ", 4)) {
-					strcpy(g_kind, "vol");
-					g_pct = atoi(buf + 4);
+				char *sp = strchr(buf, ' ');
+				if (!sp || sp == buf) continue;
+				*sp = '\0';
+				const char *kind = buf;
+				const char *arg = sp + 1;
+				if (!strcmp(kind, "vol") || !strcmp(kind, "bri")) {
+					snprintf(g_kind, sizeof g_kind, "%.15s", kind);
+					g_pct = atoi(arg);
 					updated = 1;
-				} else if (!strncmp(buf, "bri ", 4)) {
-					strcpy(g_kind, "bri");
-					g_pct = atoi(buf + 4);
-					updated = 1;
-				} else if (!strncmp(buf, "msg ", 4)) {
-					strcpy(g_kind, "msg");
+					dur = OSD_HIDE_MS;
+				} else if (!strcmp(kind, "hz") || !strcmp(kind, "perf") ||
+					   !strcmp(kind, "fan") || !strcmp(kind, "bt") ||
+					   !strcmp(kind, "usb") || !strcmp(kind, "shot") ||
+					   !strcmp(kind, "bat") || !strcmp(kind, "msg")) {
+					snprintf(g_kind, sizeof g_kind, "%.15s", kind);
 					g_pct = -1;
-					snprintf(g_text, sizeof g_text, "%.63s", buf + 4);
+					snprintf(g_text, sizeof g_text, "%.95s", arg);
 					updated = 1;
+					dur = (!strcmp(kind, "bat") || !strcmp(kind, "shot"))
+						? OSD_ALERT_MS : OSD_HIDE_MS;
 				}
 			}
 			if (updated) {
-				hide_at = now_ms() + OSD_HIDE_MS;
+				hide_at = now_ms() + (uint64_t)dur;
 				show_osd();
 			}
 		}
 
-		if (g_visible && now_ms() >= hide_at)
+		t = now_ms();
+		if (g_visible && t >= hide_at)
 			hide_osd();
+		if (t >= next_bat) {
+			next_bat = t + BAT_POLL_MS;
+			if (!g_visible)
+				check_battery_alert(&hide_at);
+		}
 	}
 
 	hide_osd();

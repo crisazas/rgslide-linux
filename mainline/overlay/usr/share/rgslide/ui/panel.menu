@@ -3,11 +3,12 @@ title Ajustes de la Slide
 status rgslide-ctl status power; rgslide-ctl status wifi; rgslide-ctl status bt; rgslide-ctl status screen | head -n 1; rgslide-ctl status time
 slider|Brillo|5|100|5|rgslide-ctl brightness get|rgslide-ctl brightness set %d
 slider|Volumen|0|100|5|rgslide-ctl volume get|rgslide-ctl volume set %d
-choice|Pantalla (al reiniciar ES)|rgslide-ctl display get|rgslide-ctl display set %s|60,120,auto
+choice|Frecuencia de pantalla|rgslide-ctl display get|rgslide-ctl display set %s|60,90,120,auto
 choice|Rendimiento|rgslide-ctl perf get|rgslide-ctl perf set %s|powersave,balanced,performance
 choice|Ventilador|rgslide-ctl fan get|rgslide-ctl fan mode %s|auto,off,silent,low,medium,high,turbo,max
 choice|Bluetooth|rgslide-ctl bt get|rgslide-ctl bt power %s|off,on
 choice|Puerto USB-C|rgslide-ctl usb get|rgslide-ctl usb set %s|device,host
+run|Captura de pantalla|rgslide-ctl screenshot
 list|Wifi: buscar redes y conectar|rgslide-ctl wifi list|rgslide-ctl wifi connect %s %p
 list|Wifi: olvidar una red guardada|rgslide-ctl wifi saved|rgslide-ctl wifi forget %s
 list|Bluetooth: buscar y emparejar|rgslide-ctl bt scan 10|rgslide-ctl bt pair %s

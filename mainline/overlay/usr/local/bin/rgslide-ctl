@@ -5,7 +5,8 @@
 #      rgslide-ctl bt get|status|power on|off|scan [SEG]|devices|pair MAC|connect MAC|disconnect MAC|remove MAC
 #      rgslide-ctl brightness [get|set N|up|down]    rgslide-ctl volume [get|set N|up|down]
 #      rgslide-ctl fan [get|status|mode auto|off|max|N]
-#      rgslide-ctl display [get|set 60|120|auto]   (frecuencia de pantalla; se aplica al reiniciar ES)
+#      rgslide-ctl display [get|set 60|90|120|auto] (live Wayland/DRM refresh rate)
+#      rgslide-ctl screenshot                       (Wayland PNG screenshot via grim)
 #      rgslide-ctl net | time [sync|adjust +-MIN|tz ZONA|get|zone] | reboot | poweroff
 #      rgslide-ctl lang [show|get|set auto|es|en|apply [DIR]]   (idioma es/en; apply = gamelist.xml traducido de ~/roms/settings; ver docs/agent-lang.md)
 # Las listas (wifi list/saved, bt scan/devices) imprimen "valor<TAB>texto<TAB>pregunta-de-clave" para rgslide-ui.
@@ -26,6 +27,11 @@ run() { if [ "$DRY" = 1 ]; then echo "[dry-run] $*"; else "$@"; fi; }
 wcli() { sudo -n /usr/sbin/wpa_cli -i "$IF" "$@" 2>&1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 num() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
+osd_send() {
+	[ "$DRY" = 1 ] && return 0
+	[ -S /run/rgslide/osd.sock ] && [ -x /usr/local/bin/rgslide-osd ] || return 0
+	/usr/local/bin/rgslide-osd --send "$1" >/dev/null 2>&1 || true
+}
 
 # ---------- idioma (es|en): RGSLIDE_LANG > /etc/default/rgslide-lang > LC_ALL/LC_MESSAGES/LANG > /etc/default/locale > /etc/locale.conf ----------
 # Sin nada definido: es. C/POSIX u otro idioma: en. Los textos son claves en espanol; $LANGDIR/<idioma>.tr (clave=texto) las traduce y, si falta la clave, sale la clave.
@@ -269,7 +275,12 @@ cmd_bt() {
 	status|"") bt_ready || return 1; st_bt; timeout 5 bluetoothctl show | grep -E 'Name|Alias|Address' | sed 's/^[[:space:]]*/  /';;
 	power)
 		bt_ready || return 1
-		case "$1" in on|off) run timeout 15 bluetoothctl power "$1";; *) die "bt power on|off";; esac;;
+		case "$1" in
+		on|off)
+			run timeout 15 bluetoothctl power "$1" && osd_send "bt $(tt "$1")"
+			;;
+		*) die "bt power on|off";;
+		esac;;
 	scan)
 		bt_ready || return 1
 		n=${1:-10}; num "$n" || n=10
@@ -282,10 +293,18 @@ cmd_bt() {
 		[ "$DRY" = 1 ] && { echo "[dry-run] pair/trust/connect $1"; return 0; }
 		timeout 45 bluetoothctl pair "$1" 2>&1 | grep -E 'Pairing|Failed|successful|Already|not available' | head -n 3
 		timeout 10 bluetoothctl trust "$1" 2>&1 | tail -n 1
-		timeout 25 bluetoothctl connect "$1" 2>&1 | tail -n 2;;
+		if timeout 25 bluetoothctl connect "$1" 2>&1 | tee /tmp/rgslide-bt-last.log | tail -n 2; then
+			grep -qi 'Connection successful' /tmp/rgslide-bt-last.log 2>/dev/null && osd_send "bt $(tt conectado)"
+		fi
+		rm -f /tmp/rgslide-bt-last.log 2>/dev/null || true;;
 	connect|disconnect|remove)
 		bt_ready || return 1; [ -n "$1" ] || die "bt $sub MAC"
-		run timeout 25 bluetoothctl "$sub" "$1" 2>&1 | tail -n 2;;
+		out=$(run timeout 25 bluetoothctl "$sub" "$1" 2>&1)
+		printf '%s\n' "$out" | tail -n 2
+		case "$sub" in
+		connect) printf '%s\n' "$out" | grep -qi 'Connection successful' && osd_send "bt $(tt conectado)";;
+		disconnect) printf '%s\n' "$out" | grep -qi 'Successful disconnected' && osd_send "bt $(tt 'sin conexion')";;
+		esac;;
 	*) die "bt: get|status|power on|off|scan [SEG]|devices|pair MAC|connect MAC|disconnect MAC|remove MAC";;
 	esac
 }
@@ -324,7 +343,9 @@ cmd_perf() {
 	status) rgslide-mainline-power status;;
 	set)
 		case "$2" in
-		powersave|balanced|performance) run sudo -n rgslide-mainline-power set "$2";;
+		powersave|balanced|performance)
+			run sudo -n rgslide-mainline-power set "$2" && osd_send "perf $(tt "$2")"
+			;;
 		*) die "perf set powersave|balanced|performance";;
 		esac;;
 	*) die "perf [get|status|set powersave|balanced|performance]";;
@@ -335,7 +356,12 @@ cmd_fan() {
 	case "${1:-status}" in
 	get) rgslide-fan status | sed -n 's/^modo=\([^ ]*\) .*/\1/p';;
 	status) rgslide-fan status;;
-	mode) [ -n "$2" ] || die "fan mode auto|off|max|N"; run sudo -n rgslide-fan mode "$2"; [ "$DRY" = 1 ] || rgslide-fan status;;
+	mode)
+		[ -n "$2" ] || die "fan mode auto|off|max|N"
+		if run sudo -n rgslide-fan mode "$2"; then
+			osd_send "fan $(tt "$2")"
+		fi
+		[ "$DRY" = 1 ] || rgslide-fan status;;
 	*) die "fan [get|status|mode auto|off|max|N]";;
 	esac
 }
@@ -343,22 +369,60 @@ cmd_fan() {
 # ---------- frecuencia de pantalla ----------
 disp_get() {
 	v=$(sed -n 's/^REFRESH=//p' "$DISPCONF" 2>/dev/null | tail -n 1 | tr -d "\"' ")
-	case "$v" in 60|120|auto) echo "$v";; *) echo 60;; esac
+	case "$v" in 60|90|120|auto) echo "$v";; *) echo 60;; esac
 }
 cmd_display() {
 	case "${1:-get}" in
 	get) disp_get;;
 	set)
-		case "$2" in 60|120|auto) ;; *) die "display set 60|120|auto";; esac
+		case "$2" in 60|90|120|auto) ;; *) die "display set 60|90|120|auto";; esac
 		if [ "$DRY" = 1 ]; then echo "[dry-run] REFRESH=$2 en $DISPCONF"; return 0; fi
 		cur=$(sed -e "s/^REFRESH=.*/REFRESH=$2/" "$DISPCONF" 2>/dev/null)
-		[ -n "$cur" ] && echo "$cur" | grep -q "^REFRESH=$2\$" || cur=$(printf '# Frecuencia de pantalla (rgslide-ctl display set 60|120|auto)\nREFRESH=%s' "$2")
+		[ -n "$cur" ] && echo "$cur" | grep -q "^REFRESH=$2\$" || cur=$(printf '# Display refresh rate (rgslide-ctl display set 60|90|120|auto)\nREFRESH=%s' "$2")
 		echo "$cur" | sudo -n tee "$DISPCONF" >/dev/null || dief "no pude escribir %s" "$DISPCONF"
-		sayf "Pantalla: %s. Se aplica al REINICIAR ES (no en caliente)." "$2"
-		if [ "$2" = auto ]; then say "auto: ES a 120 Hz, juegos (RetroArch) a 60 Hz."; fi
+		if [ -x /usr/local/sbin/rgslide-mainline-refresh ]; then
+			if [ "$2" = auto ]; then
+				if pgrep -x retroarch >/dev/null 2>&1; then
+					/usr/local/sbin/rgslide-mainline-refresh game >/dev/null 2>&1 || true
+				else
+					/usr/local/sbin/rgslide-mainline-refresh es >/dev/null 2>&1 || true
+				fi
+			else
+				/usr/local/sbin/rgslide-mainline-refresh "$2" >/dev/null 2>&1 || true
+			fi
+		fi
+		if [ "$2" = auto ]; then
+			osd_send "hz auto (120/60 Hz)"
+			sayf "Pantalla: %s (aplicado en caliente)." "$2"
+			say "auto: 120 Hz en ES-DE, 60 Hz en juegos."
+		else
+			osd_send "hz ${2} Hz"
+			sayf "Pantalla: %s (aplicado en caliente)." "${2} Hz"
+		fi
 		;;
-	*) die "display [get|set 60|120|auto]";;
+	*) die "display [get|set 60|90|120|auto]";;
 	esac
+}
+
+# ---------- captura de pantalla ----------
+cmd_screenshot() {
+	if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ]; then
+		. /run/rgslide/wayland.env
+		export WAYLAND_DISPLAY XDG_RUNTIME_DIR
+	fi
+	if ! have grim || [ -z "${WAYLAND_DISPLAY:-}" ]; then
+		die "grim no disponible o Wayland inactivo"
+	fi
+	dir="${HOME:-/home/console}/Screenshots"
+	mkdir -p "$dir" 2>/dev/null || dief "no pude escribir %s" "$dir"
+	out="$dir/rgslide-$(date +%Y%m%d-%H%M%S).png"
+	if [ "$DRY" = 1 ]; then echo "[dry-run] grim $out"; return 0; fi
+	if grim "$out"; then
+		osd_send "shot $(tt 'Captura guardada')"
+		sayf "Guardada en %s" "$out"
+	else
+		die "grim no disponible o Wayland inactivo"
+	fi
 }
 
 # ---------- red y hora ----------
@@ -502,7 +566,7 @@ cmd_usb() {
 	get|status) rgslide-mainline-usb "${1:-get}";;
 	set)
 		case "$2" in
-		device|host) run sudo -n rgslide-mainline-usb "$2";;
+		device|host) run sudo -n rgslide-mainline-usb "$2" && osd_send "usb $(tt "$2")";;
 		*) die "usb set device|host";;
 		esac;;
 	*) die "usb [get|status|set device|host]";;
@@ -520,7 +584,8 @@ cmd_kill_game() {
 	sudo -n pkill -9 -x gptokeyb 2>/dev/null || true
 	# Si en 1 segundo no responde, SIGKILL
 	( sleep 1; pkill -9 -x retroarch 2>/dev/null || true ) >/dev/null 2>&1 &
-	# Cerrar rgslide-ui (el panel) para volver directo a ES-DE
+	# Cerrar rgslide-ui / rgslide-panel para volver directo a ES-DE
+	pkill -TERM -x rgslide-panel 2>/dev/null || true
 	pkill -TERM -x rgslide-ui 2>/dev/null || true
 	pkill -TERM -x rgslide-ui.bin 2>/dev/null || true
 }
@@ -535,6 +600,7 @@ volume) cmd_volume "$@";;
 fan) cmd_fan "$@";;
 perf) cmd_perf "$@";;
 display) cmd_display "$@";;
+screenshot) cmd_screenshot "$@";;
 net) cmd_net;;
 lang) cmd_lang "$@";;
 usb) cmd_usb "$@";;

@@ -40,6 +40,7 @@ RA_ASSETS_SRC="${RA_ASSETS_SRC:-$ROOT_DIR/out/ra-assets-x/usr/share/libretro/ass
 UI_BIN="${UI_BIN:-$ROOT_DIR/out/rgslide-ui.lang}"
 [ -x "$UI_BIN" ] || UI_BIN="$ROOT_DIR/out/rgslide-ui"
 OSD_BIN="${OSD_BIN:-$ROOT_DIR/out/rgslide-osd}"
+PANEL_BIN="${PANEL_BIN:-$ROOT_DIR/out/rgslide-panel}"
 
 CONSOLE_USER="${CONSOLE_USER:-console}"
 WPA_GROUP="${WPA_GROUP:-sudo}"
@@ -198,10 +199,13 @@ sudo chown -R "${CONSOLE_UID}:${CONSOLE_GID}" "$STAGE/opt/retroarch/saves" "$STA
 sudo chmod -R u+rwX,go+rX,go-w "$STAGE/opt/retroarch/saves" "$STAGE/opt/retroarch/states" \
     "$STAGE/opt/retroarch/system" "$STAGE/opt/retroarch/config" "$STAGE/opt/retroarch/info" 2>/dev/null || true
 
-# Install rgslide-ui binary + native Mesa Panfrost Wayland/KMS wrapper
+# Install rgslide-ui binary + Wayland layer-shell panel/OSD + KMS fallback wrapper
 sudo install -m 0755 "$UI_BIN" "$STAGE/usr/local/bin/rgslide-ui.bin"
 if [ -x "$OSD_BIN" ]; then
     sudo install -m 0755 "$OSD_BIN" "$STAGE/usr/local/bin/rgslide-osd"
+fi
+if [ -x "$PANEL_BIN" ]; then
+    sudo install -m 0755 "$PANEL_BIN" "$STAGE/usr/local/bin/rgslide-panel"
 fi
 sudo tee "$STAGE/usr/local/bin/rgslide-ui" >/dev/null <<EOF
 #!/bin/sh
@@ -213,6 +217,9 @@ if [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -r /run/rgslide/wayland.env ] && pgrep -x
     export WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP
 fi
 if [ -n "\${WAYLAND_DISPLAY:-}" ]; then
+    if [ -x /usr/local/bin/rgslide-panel ] && [ "\${RGSLIDE_UI_LEGACY:-0}" != "1" ]; then
+        exec /usr/local/bin/rgslide-panel "\$@"
+    fi
     export SDL_VIDEODRIVER=wayland
     export SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0
     unset SDL_KMSDRM_DEVICE_INDEX
